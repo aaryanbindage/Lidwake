@@ -22,6 +22,7 @@ DISPLAY_FILE="$STATE_DIR/display"      # "on" keeps the screen lit (caffeinate -
 LAST_FILE="$STATE_DIR/last"            # epoch<TAB>reason
 SIG_DIR="$STATE_DIR/signals"
 LOCK_DIR="$STATE_DIR/start.lock"
+COND_LOCK="$STATE_DIR/conditions.lock"
 LOG_FILE="$STATE_DIR/lidwake.log"
 CONFIG_FILE="$STATE_DIR/config"        # KEY=value lines: NTFY_URL, REMOTE_PORT, PUBLIC
 TOKEN_FILE="$STATE_DIR/remote.token"
@@ -76,6 +77,7 @@ Other:
   lidwake remote [--url|--open|--new-token]  remote control web address
   lidwake remote --public relay URL|cloudflare|tailscale|off   reach it from anywhere
   lidwake recover                re-enable sleep if a session died
+  lidwake version                the installed version (git commit)
 
 Examples:
   lidwake start --claude -b
@@ -115,7 +117,9 @@ session_pid() { [ -f "$PID_FILE" ] && cat "$PID_FILE"; }
 is_running() {
   local pid
   pid=$(session_pid) || return 1
-  [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q lidwake
+  # Only the session itself counts (`lidwake _run`, or a foreground `lidwake start`), not any
+  # lidwake command that happens to reuse a stale PID.
+  [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -Eq 'lidwake (_run|start)'
 }
 
 require_running() { is_running || die "no session running — use: lidwake start"; }
@@ -195,6 +199,31 @@ parse_args() {
 }
 
 # ---- condition file ---------------------------------------------------------
+
+# The menu bar app, the web page, Handoff and the terminal can all change the events at
+# once; this keeps their read-modify-write steps (and event IDs) from colliding.
+cond_lock() {
+  local i
+  for i in $(seq 1 50); do
+    mkdir "$COND_LOCK" 2>/dev/null && return 0
+    # a lock older than a minute was left by a crash
+    [ -n "$(find "$COND_LOCK" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$COND_LOCK" 2>/dev/null
+    sleep 0.1
+  done
+  die "the event list is busy — try again"
+}
+cond_unlock() { rmdir "$COND_LOCK" 2>/dev/null; }
+
+# Starting (or lowering the limit) below the battery limit would end the session and sleep the
+# Mac a second later, so refuse instead.
+check_battery_limit() {
+  local pct
+  [ "${1:-0}" -gt 0 ] || return 0
+  on_ac && return 0
+  pct=$(battery_pct)
+  [ -n "$pct" ] && [ "$pct" -le "$1" ] && die "the battery is at $pct%, at or below the $1% limit — plug in, or use a lower --battery (0 = off)"
+  return 0
+}
 
 append_conditions() {
   local line id
@@ -299,8 +328,18 @@ run_session() {
   log "started (pid $$): until ${summary:-lidwake stop}; then $(cat "$THEN_FILE"); display $(cat "$DISPLAY_FILE" 2>/dev/null || echo off)"
   notify "Staying awake with the lid closed until: ${summary:-you stop it}"
 
+  local reasserted=0
   while :; do
     sync_display
+    # Something else (another tool, a settings change) turned sleep back on: the lid would sleep the Mac.
+    if ! sleep_disabled; then
+      if set_disablesleep 1; then
+        [ "$reasserted" -eq 0 ] && log "sleep was re-enabled by something else; disabled it again"
+        reasserted=1
+      else
+        log "WARNING: sleep was re-enabled and couldn't be disabled again"
+      fi
+    fi
     check_reason
     [ -n "$reason" ] && break
     sleep "$POLL" &
@@ -322,6 +361,7 @@ cmd_start() {
   sudo -n -l "$PMSET" -a disablesleep 1 >/dev/null 2>&1 \
     || die "can't change sleep settings without a password — run install.sh first"
   [ "$P_THEN" = shutdown ] && require_shutdown_allowed
+  check_battery_limit "${P_BATT:-10}"
 
   : >"$COND_FILE"
   rm -f "$SIG_DIR"/*
@@ -351,9 +391,15 @@ cmd_add() {
   parse_args "$@"
   [ -n "$PARSED$P_BATT$P_MAX$P_THEN$P_DISPLAY" ] || die "nothing to add (see: lidwake help)"
   [ "$P_THEN" = shutdown ] && require_shutdown_allowed
+  [ -n "$P_BATT" ] && check_battery_limit "$P_BATT"
+  cond_lock
+  # A signal fired before this event existed must not end the session the moment it's added.
+  local t a _
+  while IFS=$'\t' read -r t a _; do [ "$t" = signal ] && rm -f "$SIG_DIR/$a"; done <<<"$PARSED"
   append_conditions "$PARSED"
   [ -n "$P_BATT" ] && set_battery "$P_BATT"
   [ -n "$P_MAX" ] && set_limit "$P_MAX"
+  cond_unlock
   [ -n "$P_THEN" ] && echo "$P_THEN" >"$THEN_FILE"
   [ -n "$P_DISPLAY" ] && echo "$P_DISPLAY" >"$DISPLAY_FILE"
   log "updated events: $*"
@@ -363,7 +409,9 @@ cmd_add() {
 cmd_remove() {
   require_running
   [[ $1 =~ ^[0-9]+$ ]] && grep -q "^$1"$'\t' "$COND_FILE" || die "no event #$1 (see: lidwake status)"
+  cond_lock
   rewrite_conditions -v i="$1" '$1 != i'
+  cond_unlock
   log "removed event #$1"
 }
 
@@ -373,8 +421,10 @@ cmd_extend() {
   awk -F'\t' -v i="$1" '$1 == i && ($2 == "deadline" || $2 == "limit") {f=1} END {exit !f}' "$COND_FILE" \
     || die "event #$1 isn't a timer"
   d=$(to_seconds "$2") || die "bad duration: $2"
+  cond_lock
   rewrite_conditions -v i="$1" -v d="$d" -v now="$(date +%s)" \
     '{ if ($1 == i) $3 = ($3 > now ? $3 : now) + d; print }'
+  cond_unlock
   log "extended event #$1 by $2"
 }
 
@@ -514,11 +564,21 @@ cmd_status() {
 cmd_signal() {
   [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "usage: lidwake signal NAME"
   is_running || exit 0   # no session: nothing to do (keeps the Claude hook silent)
+  # Only when the session waits for this signal: otherwise the file would linger and end the
+  # session the moment that event is added later (every Claude Code chat fires `claude`).
+  [ "$1" = thermal ] || awk -F'\t' -v a="$1" '$2 == "signal" && $3 == a {f=1} END {exit !f}' "$COND_FILE" 2>/dev/null || exit 0
   touch "$SIG_DIR/$1"
 }
 
 cmd_recover() {
   is_running && return
+  if [ "${1:-}" = --if-crashed ]; then
+    # lidwaked's watchdog: act only on a session of ours that died without cleaning up,
+    # never on a `pmset disablesleep 1` you set yourself.
+    [ -f "$PID_FILE" ] || return 0
+    log "recover: the session (pid $(session_pid)) died without ending"
+    notify "LidWake's session stopped unexpectedly; normal sleep is back on"
+  fi
   rm -f "$PID_FILE" "$STARTED_FILE"
   if sleep_disabled; then
     set_disablesleep 0 && log "recover: re-enabled sleep left disabled by a dead session"
@@ -703,7 +763,8 @@ case "${1:-help}" in
   signal)      cmd_signal "${2:-}" ;;
   claude-hook) cmd_claude_hook "${2:-}" ;;
   remote)      shift; cmd_remote "$@" ;;
-  recover)     cmd_recover ;;
+  recover)     cmd_recover "${2:-}" ;;
+  version)     cat /usr/local/share/lidwake/version 2>/dev/null || echo unknown ;;
   _run)        run_session ;;
   _notify)     notify "${2:-}" ;;
   help|-h|--help) usage ;;

@@ -16,6 +16,14 @@ What gets installed:
 | `LidWake.app` | Menu bar app: start, add or remove events, and a QR code for your phone. |
 | `com.lidwake.recover` | Runs at login. Turns sleep back on if a session ever crashed. |
 
+Safeguards:
+- If the session process dies, `lidwaked` notices within 30 s and turns normal sleep back on (and the login check catches it too).
+- If something else turns sleep back on mid-session, the session turns it off again within 5 s, so closing the lid doesn't sleep the Mac by surprise.
+- `start` (and `add --battery`) refuse when the battery is already at or below the limit, instead of starting and sleeping the Mac a second later.
+- A signal only counts if the session is waiting for it, so a Claude reply that finished earlier can't end a `--claude` event you add later.
+- Changes from the terminal, menu bar, web page and Handoff at the same time are serialized.
+- Re-running `install.sh` keeps your remote mode, and a failed Swift build keeps the server and app you already have. `LIDWAKE_UPDATE=1 bash install.sh` reinstalls quietly; `lidwake version` shows the installed commit.
+
 ## Install (on the Mac)
 
 ```bash
