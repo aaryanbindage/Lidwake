@@ -164,6 +164,15 @@ Add `NTFY_URL=https://ntfy.sh/<some-random-topic>` to the config file and subscr
 - **Any** Claude Code session finishing ends the LidWake session.
 - If Claude is waiting on a permission prompt, it hasn't finished. LidWake stays awake until the battery or safety limit, so use auto mode for runs where you're away, or keep an eye on it from the remote page.
 
+### Works with Handoff
+
+[Handoff](https://github.com/maxvbuda/handoff) is a great tool, and LidWake supports it. With Handoff you jot ideas on your Apple Watch (or Pixel Watch), and Claude Code works on them on your Mac while you're away. That's one of the best uses for LidWake: Handoff only works while the Mac is awake, and a MacBook normally sleeps the moment you close the lid. With LidWake, you can close the lid, put the Mac down, and keep sending Claude ideas from your wrist.
+
+```bash
+handoff extras install lidwake
+```
+That installs LidWake from this repo and keeps it up to date. After that, Handoff starts a LidWake session whenever `handoff start` or `handoff host` is running. The session ends when Handoff stops, or when the battery reaches 10%. A session you started yourself is left alone.
+
 ## Caveats
 
 - A closed MacBook runs warmer. Don't put it in a bag while a session is running. (`lidwaked` ends the session if the Mac's thermal state becomes critical.)
