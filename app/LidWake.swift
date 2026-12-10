@@ -34,6 +34,7 @@ struct Status: Decodable {
     let active: Bool
     let started: Int?
     let then: String
+    let display: Bool?
     let battery: Int?
     let ac: Bool
     let conditions: [Event]
@@ -48,6 +49,7 @@ final class Session: ObservableObject {
     private var timer: Timer?
 
     init() {
+        FakeLock.shared.start()
         refresh()
         loadRemoteURL()
         // The tunnel's public address shows up a few seconds after lidwaked starts
@@ -56,6 +58,7 @@ final class Session: ObservableObject {
             Task { @MainActor in
                 self?.refresh()
                 self?.loadRemoteURL()
+                FakeLock.shared.sessionActive = self?.status?.active == true
             }
         }
     }
@@ -121,6 +124,8 @@ struct PanelView: View {
     @AppStorage("unplug") private var unplug = false
     @AppStorage("battery") private var battery = 10.0
     @AppStorage("then") private var then = "sleep"
+    @AppStorage("keepDisplay") private var keepDisplay = false
+    @AppStorage(FakeLock.enabledKey) private var fakeLock = false
     @State private var showRemote = false
 
     private var active: Bool { session.status?.active == true }
@@ -147,6 +152,12 @@ struct PanelView: View {
             if let error = session.error {
                 Text(error).font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            Toggle("Fake lock screen when the lid opens", isOn: $fakeLock)
+                .help("While a session runs, opening the lid or waking the screen shows a lock screen. Your Mac stays unlocked underneath; your login password dismisses it.")
+            if fakeLock {
+                Button("Show fake lock screen now") { FakeLock.shared.show() }
             }
             Divider()
             DisclosureGroup("Remote control", isExpanded: $showRemote) { remoteView }
@@ -184,6 +195,9 @@ struct PanelView: View {
             Button("Charger is unplugged") { session.run(["add", "--unplug"]) }
             Button("Battery drops to 20%") { session.run(["add", "--battery", "20"]) }
         }
+        Toggle("Keep the display on", isOn: Binding(
+            get: { status.display == true },
+            set: { session.run(["set", "display", $0 ? "on" : "off"]) }))
         Picker("Then", selection: Binding(get: { status.then }, set: { session.run(["set", "then", $0]) })) {
             Text("Sleep").tag("sleep")
             Text("Shut down").tag("shutdown")
@@ -207,6 +221,8 @@ struct PanelView: View {
             Stepper("\(minutes) min", value: $minutes, in: 5...1440, step: 5)
         }
         Toggle("Charger is unplugged", isOn: $unplug)
+        Toggle("Keep the display on", isOn: $keepDisplay)
+            .help("Stops the screen turning off (and the Mac locking) while the lid is open")
         VStack(alignment: .leading, spacing: 2) {
             Text(battery == 0 ? "Battery limit: off" : "Battery drops to \(Int(battery))%")
             Slider(value: $battery, in: 0...50, step: 5)
@@ -258,6 +274,7 @@ struct PanelView: View {
         if !name.isEmpty { a += ["--process", name] }
         if useDuration { a += ["--for", "\(minutes)m"] }
         if unplug { a.append("--unplug") }
+        if keepDisplay { a.append("--display") }
         a += ["--battery", "\(Int(battery))", "--then", then]
         return a
     }
