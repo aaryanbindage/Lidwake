@@ -35,9 +35,12 @@ lidwake add --for 1h                            # add an event to the running se
 lidwake extend 7 30m                            # push timer #7 back
 lidwake remove 3                                # drop event #3
 lidwake set then none                           # change what happens at the end
+lidwake set display on                          # keep the screen lit (also: start --display)
 lidwake end                                     # end now and run the "then" action
 lidwake stop                                    # end now, just allow sleep
 ```
+
+Options: `--display` keeps the display on, `--battery N`, `--max`, `--then`, `-b`.
 
 Events: `--claude`, `--pid`, `--process`, `--for`, `--at`, `--file`, `--cmd`, `--signal`, `--unplug`, `--battery N`.
 
@@ -53,6 +56,23 @@ The event is the piped command finishing (its output closing). The output still 
 Safety limits that are added automatically (you can remove them):
 - **battery ≤ 10%**
 - a **12h limit**, unless you set `--for` or `--at`
+
+### Keep the display on
+
+By default a session only blocks *system* sleep (`caffeinate -i`), so with the lid open the screen still turns off after your Energy "Turn display off" timeout. If macOS is set to require a password after the display turns off, that also locks the Mac. `--display`, `lidwake set display on|off`, or the **Keep the display on** toggle in the menu bar adds a display-sleep assertion (`caffeinate -d`) for the session. You can switch it on or off while the session runs.
+
+With the lid closed, the built-in screen is physically off no matter what. Opening the lid lights it again.
+
+### Fake lock screen
+
+In the menu bar app, turn on **Fake lock screen when the lid opens**. While a session runs, opening the lid or waking the screen shows a full-screen cover that looks like the macOS lock screen: blurred wallpaper, clock, your name and picture. Your **Mac login password** dismisses it. You can also show it any time with **Show fake lock screen now**.
+
+The Mac is **not** actually locked underneath, so apps, Claude Code, computer use, downloads and remote control keep running as an unlocked session.
+
+- The password is checked locally through OpenDirectory. It is never stored or sent anywhere.
+- While the cover is up, Cmd-Tab, Force Quit, the Dock, the menu bar and log-out shortcuts are blocked, and every connected display is covered.
+- It's a privacy cover, **not real security**. If you ever need to get past it without the password, run `pkill -x LidWake` over SSH, or hold the power button. If the password can't be verified at all, the cover refuses to appear.
+- For it to replace the real lock, also turn on **Keep the display on** and set *System Settings → Lock Screen → Require password after screen saver begins or display is turned off* to a delay you're comfortable with. Otherwise the real lock screen can appear on top of it.
 
 ## Remote control: any device, anywhere
 

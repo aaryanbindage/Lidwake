@@ -18,6 +18,7 @@ STARTED_FILE="$STATE_DIR/session.started"
 COND_FILE="$STATE_DIR/conditions"      # id<TAB>type<TAB>arg<TAB>label
 NEXT_ID_FILE="$STATE_DIR/next_id"
 THEN_FILE="$STATE_DIR/then"
+DISPLAY_FILE="$STATE_DIR/display"      # "on" keeps the screen lit (caffeinate -d) during a session
 LAST_FILE="$STATE_DIR/last"            # epoch<TAB>reason
 SIG_DIR="$STATE_DIR/signals"
 LOCK_DIR="$STATE_DIR/start.lock"
@@ -45,6 +46,7 @@ Session:
   lidwake remove ID                  remove an event (IDs from `lidwake status`)
   lidwake extend ID DURATION         push a timer back, e.g. extend 3 30m
   lidwake set then ACTION            change what happens at the end
+  lidwake set display on|off         keep the display on (or let it sleep) during the session
   lidwake stop                       end now, allow sleep, do nothing else
   lidwake end                        end now and run the --then action
   lidwake status [--short|--json]
@@ -65,6 +67,7 @@ Options:
   --battery N          end when battery <= N% (default 10, 0 = off)
   --max DURATION       safety limit (default 12h unless --for/--at given, 0 = none)
   --then ACTION        afterwards: sleep (default), shutdown, none
+  --display            keep the display on too (it normally turns off when idle)
   -b, --background     detach from the terminal
 
 Other:
@@ -76,6 +79,7 @@ Other:
 
 Examples:
   lidwake start --claude -b
+  lidwake start --for 2h --display -b
   lidwake start --process ffmpeg --battery 20 --then shutdown
   lidwake add --for 1h
   ./train.sh 2>&1 | lidwake --then shutdown
@@ -149,12 +153,12 @@ at_epoch() {
 fmt_time() { date -r "$1" '+%H:%M'; }
 
 # ---- event parsing (shared by start and add) --------------------------------
-# Sets PARSED (type<TAB>arg<TAB>label lines), P_THEN, P_BG, P_BATT, P_MAX, P_TIMER.
+# Sets PARSED (type<TAB>arg<TAB>label lines), P_THEN, P_BG, P_BATT, P_MAX, P_TIMER, P_DISPLAY.
 
 add_parsed() { PARSED="$PARSED$1"$'\t'"$2"$'\t'"$3"$'\n'; }
 
 parse_args() {
-  PARSED="" P_THEN="" P_BG=0 P_BATT="" P_MAX="" P_TIMER=0
+  PARSED="" P_THEN="" P_BG=0 P_BATT="" P_MAX="" P_TIMER=0 P_DISPLAY=""
   local v d
   [ -n "$PIPE_PID" ] && add_parsed pipe "$PIPE_PID" "Piped command finishes"
   while [ $# -gt 0 ]; do
@@ -162,6 +166,7 @@ parse_args() {
       -b|--background) P_BG=1; shift; continue ;;
       --claude) add_parsed signal claude "Claude finishes a reply"; shift; continue ;;
       --unplug) add_parsed unplug - "Charger is unplugged"; shift; continue ;;
+      --display) P_DISPLAY=on; shift; continue ;;
     esac
     v=${2:-}
     [ -n "$v" ] || die "$1 needs a value"
@@ -249,8 +254,25 @@ check_reason() {
 
 # ---- session lifecycle ------------------------------------------------------
 
+# Keeps a `caffeinate -d` running while DISPLAY_FILE says "on". Without it the
+# screen turns off after the Energy "display sleep" timeout, which can also lock
+# the Mac. Re-checked every poll so `lidwake set display` works mid-session.
+DISPLAY_PID=""
+sync_display() {
+  if [ "$(cat "$DISPLAY_FILE" 2>/dev/null)" = on ]; then
+    if [ -z "$DISPLAY_PID" ] || ! kill -0 "$DISPLAY_PID" 2>/dev/null; then
+      caffeinate -d -w $$ &
+      DISPLAY_PID=$!
+    fi
+  elif [ -n "$DISPLAY_PID" ]; then
+    kill "$DISPLAY_PID" 2>/dev/null
+    DISPLAY_PID=""
+  fi
+}
+
 finish() {  # finish REASON ACTION
   trap - INT TERM HUP EXIT
+  [ -n "$DISPLAY_PID" ] && kill "$DISPLAY_PID" 2>/dev/null
   set_disablesleep 0 || log "WARNING: could not re-enable sleep; run: sudo pmset -a disablesleep 0"
   printf '%s\t%s\n' "$(date +%s)" "$1" >"$LAST_FILE"
   rm -f "$PID_FILE" "$STARTED_FILE" "$COND_FILE" "$SIG_DIR"/*
@@ -274,10 +296,11 @@ run_session() {
 
   local was_ac=0 reason="" summary
   summary=$(cut -f4 "$COND_FILE" 2>/dev/null | paste -sd ',' - | sed 's/,/, /g')
-  log "started (pid $$): until ${summary:-lidwake stop}; then $(cat "$THEN_FILE")"
+  log "started (pid $$): until ${summary:-lidwake stop}; then $(cat "$THEN_FILE"); display $(cat "$DISPLAY_FILE" 2>/dev/null || echo off)"
   notify "Staying awake with the lid closed until: ${summary:-you stop it}"
 
   while :; do
+    sync_display
     check_reason
     [ -n "$reason" ] && break
     sleep "$POLL" &
@@ -308,6 +331,7 @@ cmd_start() {
   elif [ "$P_TIMER" -eq 0 ]; then set_limit 43200
   fi
   echo "${P_THEN:-sleep}" >"$THEN_FILE"
+  echo "${P_DISPLAY:-off}" >"$DISPLAY_FILE"
 
   if [ "$P_BG" -eq 1 ]; then
     nohup "$0" _run >>"$LOG_FILE" 2>&1 </dev/null &
@@ -325,12 +349,13 @@ cmd_start() {
 cmd_add() {
   require_running
   parse_args "$@"
-  [ -n "$PARSED$P_BATT$P_MAX$P_THEN" ] || die "nothing to add (see: lidwake help)"
+  [ -n "$PARSED$P_BATT$P_MAX$P_THEN$P_DISPLAY" ] || die "nothing to add (see: lidwake help)"
   [ "$P_THEN" = shutdown ] && require_shutdown_allowed
   append_conditions "$PARSED"
   [ -n "$P_BATT" ] && set_battery "$P_BATT"
   [ -n "$P_MAX" ] && set_limit "$P_MAX"
   [ -n "$P_THEN" ] && echo "$P_THEN" >"$THEN_FILE"
+  [ -n "$P_DISPLAY" ] && echo "$P_DISPLAY" >"$DISPLAY_FILE"
   log "updated events: $*"
   print_conditions
 }
@@ -354,7 +379,13 @@ cmd_extend() {
 }
 
 cmd_set() {
-  [ "$1" = then ] || die "usage: lidwake set then sleep|shutdown|none"
+  if [ "$1" = display ]; then
+    case $2 in on|off) ;; *) die "usage: lidwake set display on|off" ;; esac
+    echo "$2" >"$DISPLAY_FILE"
+    log "display set to $2"
+    return
+  fi
+  [ "$1" = then ] || die "usage: lidwake set then sleep|shutdown|none  |  lidwake set display on|off"
   case $2 in sleep|none) ;; shutdown) require_shutdown_allowed ;; *) die "action must be sleep, shutdown or none" ;; esac
   echo "$2" >"$THEN_FILE"
   log "then-action set to $2"
@@ -430,13 +461,14 @@ print_conditions() {
 json_esc() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
 
 cmd_status_json() {
-  local active=false started=null batt ac=false sd=false sep="" id type arg label
+  local active=false started=null batt ac=false sd=false display=false sep="" id type arg label
   if is_running; then active=true; started=$(cat "$STARTED_FILE" 2>/dev/null || echo null); fi
   batt=$(battery_pct); [ -n "$batt" ] || batt=null
   on_ac && ac=true
   sleep_disabled && sd=true
-  printf '{"active":%s,"started":%s,"now":%s,"then":"%s","battery":%s,"ac":%s,"sleepDisabled":%s,"host":"%s","conditions":[' \
-    "$active" "$started" "$(date +%s)" "$(cat "$THEN_FILE" 2>/dev/null || echo sleep)" \
+  [ "$active" = true ] && [ "$(cat "$DISPLAY_FILE" 2>/dev/null)" = on ] && display=true
+  printf '{"active":%s,"started":%s,"now":%s,"then":"%s","display":%s,"battery":%s,"ac":%s,"sleepDisabled":%s,"host":"%s","conditions":[' \
+    "$active" "$started" "$(date +%s)" "$(cat "$THEN_FILE" 2>/dev/null || echo sleep)" "$display" \
     "$batt" "$ac" "$sd" "$(json_esc "$(scutil --get ComputerName 2>/dev/null)")"
   if [ "$active" = true ] && [ -f "$COND_FILE" ]; then
     while IFS=$'\t' read -r id type arg label; do
@@ -467,6 +499,7 @@ cmd_status() {
     echo "Active since $(fmt_time "$started") — ends at the first of:"
     print_conditions
     echo "Then: $(cat "$THEN_FILE")"
+    echo "Display: $(cat "$DISPLAY_FILE" 2>/dev/null || echo off) (lidwake set display on|off)"
   else
     echo "Idle — Mac sleeps normally when the lid closes."
     [ -f "$LAST_FILE" ] && echo "Last session ended $(fmt_time "$(cut -f1 "$LAST_FILE")"): $(cut -f2 "$LAST_FILE")"

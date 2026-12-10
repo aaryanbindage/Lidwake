@@ -110,7 +110,7 @@ else
   pkill -x LidWake 2>/dev/null || true
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS"
-  swiftc -O -parse-as-library -target "$TARGET" -o "$APP/Contents/MacOS/LidWake" app/LidWake.swift
+  swiftc -O -parse-as-library -target "$TARGET" -o "$APP/Contents/MacOS/LidWake" app/*.swift
   cp app/Info.plist "$APP/Contents/Info.plist"
   codesign --force --sign - "$APP" >/dev/null 2>&1 || true
   open "$APP"
