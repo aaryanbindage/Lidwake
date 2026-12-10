@@ -432,4 +432,11 @@ thermalTimer.setEventHandler {
 }
 thermalTimer.resume()
 
+// Watchdog: if a session process dies (killed, crashed) it can't re-enable sleep itself, and the
+// Mac would never sleep on lid close until the next login. Check every 30s.
+let watchdogTimer = DispatchSource.makeTimerSource(queue: queue)
+watchdogTimer.schedule(deadline: .now() + 30, repeating: 30)
+watchdogTimer.setEventHandler { _ = runCLI(["recover", "--if-crashed"]) }
+watchdogTimer.resume()
+
 dispatchMain()

@@ -7,6 +7,7 @@
 #   PUBLIC=cloudflare bash install.sh quick tunnel (no account; address changes on restart)
 #   PUBLIC=off bash install.sh        web page on the local network only
 #   REMOTE=0 bash install.sh          skips the remote control server
+#   LIDWAKE_UPDATE=1 bash install.sh  quiet reinstall for updates (no browser, keeps your settings)
 # Default: the relay (RELAY_URL, else DEFAULT_RELAY_URL in ./lidwake, the hosted one); Cloudflare if neither is set.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -19,6 +20,23 @@ AGENTS="$HOME/Library/LaunchAgents"
 APP="$HOME/Applications/LidWake.app"
 STATE="$HOME/Library/Application Support/LidWake"
 TARGET="$(uname -m)-apple-macos13.0"
+UPDATE=${LIDWAKE_UPDATE:-0}
+BUILD=$(mktemp -d)
+trap 'rm -rf "$BUILD"' EXIT
+
+# Builds Swift into $BUILD; on failure says why and returns 1, so an install that's already
+# there keeps working instead of being removed before a broken build.
+swift_build() {  # swift_build OUTPUT SOURCES... (extra swiftc flags via SWIFT_FLAGS)
+  local out=$1 log="$BUILD/swiftc.log"; shift
+  if swiftc -O ${SWIFT_FLAGS:-} -target "$TARGET" -o "$out" "$@" 2>"$log"; then return 0; fi
+  echo "! couldn't build $(basename "$out"):"
+  grep -m5 'error:' "$log" | sed 's/^/    /'
+  if grep -q "redefinition of module 'SwiftBridging'" "$log"; then
+    echo "  Your Command Line Tools have a stale modulemap. Fix it, then re-run this script:"
+    echo "    sudo rm /Library/Developer/CommandLineTools/usr/include/swift/module.modulemap"
+  fi
+  return 1
+}
 
 load_agent() {  # load_agent LABEL PROGRAM ARGS... — (re)install a LaunchAgent
   local label=$1 plist="$AGENTS/$1.plist" keepalive=$2 args=""
@@ -85,15 +103,20 @@ if ! command -v swiftc >/dev/null 2>&1; then
 else
   if [ "${REMOTE:-1}" != 0 ]; then
     echo "→ Building remote control server (lidwaked)"
-    swiftc -O -target "$TARGET" -o lidwaked.build remote/main.swift
-    sudo install -m 755 lidwaked.build "$BIN/lidwaked"
-    rm -f lidwaked.build
+    if swift_build "$BUILD/lidwaked" remote/main.swift; then
+      sudo install -m 755 "$BUILD/lidwaked" "$BIN/lidwaked"
+    elif [ -x "$BIN/lidwaked" ]; then echo "  keeping the lidwaked that's already installed"
+    fi
     sudo install -m 644 remote/index.html "$SHARE/index.html"
     "$BIN/lidwake" remote --url >/dev/null   # creates the access token
-    load_agent com.lidwake.remote true "$BIN/lidwaked"
+    [ -x "$BIN/lidwaked" ] && load_agent com.lidwake.remote true "$BIN/lidwaked"
 
-    relay_url=${RELAY_URL:-$(sed -n 's/^DEFAULT_RELAY_URL="\(.*\)"$/\1/p' lidwake)}
+    # On a reinstall, keep the mode and relay you chose (e.g. tailscale) unless told otherwise.
+    current_mode=$(sed -n 's/^PUBLIC=//p' "$STATE/config" 2>/dev/null | tail -1)
+    current_relay=$(sed -n 's/^RELAY_URL=//p' "$STATE/config" 2>/dev/null | tail -1)
+    relay_url=${RELAY_URL:-${current_relay:-$(sed -n 's/^DEFAULT_RELAY_URL="\(.*\)"$/\1/p' lidwake)}}
     if [ -n "${PUBLIC:-}" ]; then public_mode=$PUBLIC
+    elif [ -n "$current_mode" ]; then public_mode=$current_mode
     elif [ -n "$relay_url" ]; then public_mode=relay
     else public_mode=cloudflare
     fi
@@ -107,15 +130,27 @@ else
   fi
 
   echo "→ Building menu bar app to $APP"
-  pkill -x LidWake 2>/dev/null || true
-  rm -rf "$APP"
-  mkdir -p "$APP/Contents/MacOS"
-  swiftc -O -parse-as-library -target "$TARGET" -o "$APP/Contents/MacOS/LidWake" app/*.swift
-  cp app/Info.plist "$APP/Contents/Info.plist"
-  codesign --force --sign - "$APP" >/dev/null 2>&1 || true
-  open "$APP"
-  echo "   LidWake is in your menu bar (cup icon). Add it to Login Items if you like."
+  NEW_APP="$BUILD/LidWake.app"
+  mkdir -p "$NEW_APP/Contents/MacOS"
+  if SWIFT_FLAGS=-parse-as-library swift_build "$NEW_APP/Contents/MacOS/LidWake" app/*.swift; then
+    cp app/Info.plist "$NEW_APP/Contents/Info.plist"
+    codesign --force --sign - "$NEW_APP" >/dev/null 2>&1 || true
+    pkill -x LidWake 2>/dev/null || true
+    rm -rf "$APP"
+    mkdir -p "$(dirname "$APP")"
+    mv "$NEW_APP" "$APP"
+    open "$APP"
+    echo "   LidWake is in your menu bar (cup icon). Add it to Login Items if you like."
+  elif [ -d "$APP" ]; then
+    echo "  keeping the menu bar app that's already installed"
+  fi
 fi
+
+# Which version is installed, for `lidwake version` and for updaters like Handoff.
+version=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+echo "$version" >"$BUILD/version" && sudo install -m 644 "$BUILD/version" "$SHARE/version"
+
+if [ "$UPDATE" = 1 ]; then echo "LidWake updated to ${version:0:7}."; exit 0; fi
 
 echo
 echo "Done. Try:  lidwake start --for 30m -b   then close the lid."
