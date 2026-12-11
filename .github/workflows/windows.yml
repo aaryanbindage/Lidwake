@@ -1,0 +1,18 @@
+name: Windows
+
+on:
+  push:
+    paths: ['windows/**', 'remote/**', 'relay/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['windows/**', 'remote/**', 'relay/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test with Windows PowerShell 5.1
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows\test.ps1

@@ -1,10 +1,10 @@
 'use strict';
-// Optional accounts: sign in on any device and your Macs are already there.
+// Optional accounts: sign in on any device and your computers are already there.
 //
 // Zero-knowledge by design. The browser runs PBKDF2-SHA256 (600k rounds) on the
 // password and splits the output in two:
 //   auth key — sent here; stored only as a salted scrypt hash. Proves who you are.
-//   vault key — never leaves the browser; encrypts each Mac's {device, key} link.
+//   vault key — never leaves the browser; encrypts each computer's {device, key} link.
 // So this server (and its database) can't read the links, and a database leak
 // gives an attacker nothing they can use without cracking each password.
 const crypto = require('crypto');
