@@ -1,8 +1,8 @@
 # LidWake
 
-Keeps a MacBook running **with the lid closed and no external monitor**. It ends when the first of your chosen events happens: Claude finishes, the battery gets low, a process exits, a timer runs out, and so on. You can change a running session from the terminal, the menu bar, or **your phone**.
+Keeps a laptop running **with the lid closed and no external monitor**: a MacBook, or a **Windows laptop** (see [Windows](#windows)). It ends when the first of your chosen events happens: Claude finishes, the battery gets low, a process exits, a timer runs out, and so on. You can change a running session from the terminal, the menu bar or tray, or **your phone** (Mac).
 
-## How it works
+## How it works (Mac)
 
 macOS always sleeps when you close the lid unless an external display is connected. `caffeinate` can't stop that. Only `pmset -a disablesleep 1` can, and it needs root. The installer adds a sudoers rule that lets LidWake run exactly that command (plus `disablesleep 0` and `shutdown -h now`) without a password. When the event happens, LidWake turns normal sleep back on and then sleeps, shuts down, or does nothing.
 
@@ -24,7 +24,9 @@ Safeguards:
 - Changes from the terminal, menu bar, web page and Handoff at the same time are serialized.
 - Re-running `install.sh` keeps your remote mode, and a failed Swift build keeps the server and app you already have. `LIDWAKE_UPDATE=1 bash install.sh` reinstalls quietly; `lidwake version` shows the installed commit.
 
-## Install (on the Mac)
+## Install
+
+On Windows, see [Windows](#windows). On a Mac:
 
 ```bash
 cd LidWake
@@ -175,8 +177,51 @@ handoff extras install lidwake
 ```
 From then on, LidWake keeps the Mac awake whenever `handoff start` or `handoff host` is running. It lets the Mac sleep again once Handoff stops, or when the battery reaches 10%. A LidWake session you started yourself is left alone. LidWake also keeps itself up to date there, following this repo.
 
+## Windows
+
+LidWake runs on Windows 10 and 11 laptops too, with the same commands and events. Nothing needs admin rights.
+
+```powershell
+git clone https://github.com/aaryanbindage/Lidwake; cd Lidwake
+windows\install.cmd                                   # or double-click it in Explorer
+```
+Or install straight from GitHub in PowerShell, without git:
+```powershell
+irm https://raw.githubusercontent.com/aaryanbindage/Lidwake/main/windows/install.ps1 | iex
+```
+Then open a **new** terminal (PowerShell, cmd or Git Bash) and use it just like on the Mac:
+```powershell
+lidwake start --claude -b             # until Claude Code finishes its reply
+lidwake start --for 2h --display -b   # two hours, screen stays on
+python train.py | lidwake --then shutdown
+lidwake status
+lidwake stop
+lidwake claude-hook --install         # lets --claude work
+```
+
+How it works on Windows:
+- Windows sleeps on lid close because of the power plan's **"When I close the lid"** setting. A session saves that setting, sets it to **Do nothing** with `powercfg` (no admin needed), and blocks idle sleep with `SetThreadExecutionState`. When the session ends, your original setting is put back, then the PC sleeps, hibernates, shuts down or does nothing (`--then sleep|hibernate|shutdown|none`).
+- If you switch power plans mid-session, the new plan is handled too. If something sets the lid back to sleep, the session sets it to Do nothing again within 5 s.
+- **Safeguards:** if the session is killed, the tray app notices within 30 s and puts your lid setting back. A check at sign-in does the same. `lidwake recover` does it by hand. A lid setting that was already "Do nothing" before LidWake is left alone.
+- Everything else works the same as on the Mac: the event list you can change mid-session, the battery and 12 h safety limits, signals, the Claude Code hook, `--display`, pipes, and `NTFY_URL` push notifications (the config is `%LOCALAPPDATA%\LidWake\config`).
+
+**Tray app.** The cup icon in the notification area (it may be under the **^** arrow; drag it out to keep it visible) starts sessions, adds or removes events, adds 30 minutes to timers, and changes what happens at the end and whether the display stays on. It starts when you sign in.
+
+**Fake lock screen.** In the tray menu, turn on **Fake lock screen when the lid opens**. It asks for your Windows password once, to make sure it can check it; if that fails, it stays off. While a session runs, opening the lid or waking the screen then shows a full-screen cover with your blurred wallpaper, the clock, and your name and picture. Your **Windows account password** dismisses it; a Windows Hello PIN won't work. The PC isn't actually locked, so apps and Claude Code keep running.
+- The password is checked locally with Windows' `LogonUser`. It is never stored or sent anywhere. Every try is a real Windows logon attempt, so it allows at most 6 wrong passwords per 15 minutes. That stays under Windows' default lockout of 10, so guessing can't lock your actual account.
+- The Windows keys, Alt+Tab, Alt+F4 and Ctrl+Shift+Esc are blocked while it's up, and every monitor is covered.
+- It's a privacy cover, **not real security**. Ctrl+Alt+Del can't be blocked by any app, and from there Task Manager can end it.
+- For it to replace the real lock, also turn on **Keep the display on**, and under *Settings → Accounts → Sign-in options* set *"If you've been away, when should Windows require you to sign in again?"* to **Never**. Otherwise the real lock screen can appear on top of it.
+
+Not on Windows yet: the remote control page and relay (`lidwake remote`), the thermal shutoff, and Handoff support.
+
+To update, run the installer again (`$env:LIDWAKE_UPDATE=1` makes it quiet). To remove everything:
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\LidWake\uninstall.ps1"
+```
+
 ## Caveats
 
-- A closed MacBook runs warmer. Don't put it in a bag while a session is running. (`lidwaked` ends the session if the Mac's thermal state becomes critical.)
+- A closed laptop runs warmer. Don't put it in a bag while a session is running. (On a Mac, `lidwaked` ends the session if the thermal state becomes critical; Windows has no such check yet.)
 - When the session ends with sleep or shutdown, the web page loses its connection. That's expected.
-- Logs are in `~/Library/Application Support/LidWake/` (`lidwake.log`, `com.lidwake.remote.log`).
+- Logs are in `~/Library/Application Support/LidWake/` (`lidwake.log`, `com.lidwake.remote.log`) on a Mac, and `%LOCALAPPDATA%\LidWake\lidwake.log` on Windows.
