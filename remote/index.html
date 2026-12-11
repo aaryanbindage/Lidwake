@@ -102,14 +102,14 @@
   </header>
 
   <div id="banner" class="banner err" hidden></div>
-  <select id="macSelect" class="narrow" aria-label="Mac" hidden></select>
+  <select id="macSelect" class="narrow" aria-label="computer" hidden></select>
 
   <section id="acct" class="card narrow" hidden>
     <h2>Account</h2>
     <p id="acctEmail" class="muted" style="margin:0"></p>
-    <h2 style="margin-top:16px">Your Macs</h2>
+    <h2 style="margin-top:16px">Your computers</h2>
     <ul id="macList"></ul>
-    <p class="hint">To add a Mac, run <code>lidwake remote --open</code> on it, or open its link on any device while you’re signed in. Its link is saved to your account, encrypted with your password.</p>
+    <p class="hint">To add a computer, run <code>lidwake remote --open</code> on it, or open its link on any device while you’re signed in. Its link is saved to your account, encrypted with your password.</p>
     <div class="btns">
       <button id="signOutBtn">Sign out</button>
       <button id="delAcctBtn" class="danger">Delete account</button>
@@ -136,8 +136,8 @@
   </section>
 
   <section id="auth" class="card narrow" hidden>
-    <p id="authTitle" class="big">Connect to your Mac</p>
-    <p id="authText" class="muted">Run <code>lidwake remote</code> on the Mac and open the link it prints, or paste that link here.</p>
+    <p id="authTitle" class="big">Connect to your computer</p>
+    <p id="authText" class="muted">Run <code>lidwake remote</code> on the computer and open the link it prints, or paste that link here.</p>
     <form id="tokenForm" class="add" style="border:0;padding:0">
       <div class="row">
         <input id="tokenInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="link or token">
@@ -175,6 +175,7 @@
       <h2>When it ends</h2>
       <div id="then" class="seg" role="radiogroup">
         <button data-v="sleep" role="radio">Sleep</button>
+        <button data-v="hibernate" role="radio" hidden>Hibernate</button>
         <button data-v="shutdown" role="radio">Shut down</button>
         <button data-v="none" role="radio">Nothing</button>
       </div>
@@ -197,10 +198,10 @@ const store = {
   del(k) { try { localStorage.removeItem(k); } catch {} },
 };
 
-// Two ways to reach the Mac:
-//  direct — this page is served by the Mac (LAN or tunnel); calls /api with a bearer token. Link: #t=TOKEN
+// Two ways to reach the computer:
+//  direct — this page is served by the computer (LAN or tunnel); calls /api with a bearer token. Link: #t=TOKEN
 //  relay  — this page is served by a LidWake relay; every call is AES-256-GCM encrypted with a
-//           key that only the Mac and this link's #fragment know.               Link: #d=DEVICE&k=KEY
+//           key that only the computer and this link's #fragment know.               Link: #d=DEVICE&k=KEY
 let creds = null;
 try { creds = JSON.parse(store.get('lidwake-creds')); } catch {}
 if (!creds && store.get('lidwake-token')) creds = { mode: 'direct', token: store.get('lidwake-token') };
@@ -306,10 +307,10 @@ async function relayCall(path, body) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
   });
   const out = await res.json().catch(() => ({}));
-  if (res.status === 503 || res.status === 504) throw new OfflineError(out.error || 'The Mac is offline or asleep.');
+  if (res.status === 503 || res.status === 504) throw new OfflineError(out.error || 'The computer is offline or asleep.');
   if (!res.ok) throw new Error(out.error || 'Request failed (' + res.status + ')');
   let reply;
-  try { reply = await unseal(out.data); } catch { throw new Error('Couldn’t decrypt the Mac’s reply — this link may be out of date.'); }
+  try { reply = await unseal(out.data); } catch { throw new Error('Couldn’t decrypt the computer’s reply — this link may be out of date.'); }
   if (reply.nonce !== nonce) throw new Error('The reply didn’t match the request — try again.');
   if (reply.status >= 400) throw new Error((reply.body && reply.body.error) || 'Request failed');
   return reply.body;
@@ -317,7 +318,7 @@ async function relayCall(path, body) {
 
 // --- accounts (only on a relay that has a database) ---
 // The password never leaves this page. PBKDF2 + HKDF turn it into an auth key (sent, so the
-// relay knows it's you) and a vault key (kept here) that encrypts each saved Mac's {d, k, name}.
+// relay knows it's you) and a vault key (kept here) that encrypts each saved computer's {d, k, name}.
 let accountsOn = false;
 let account = null;        // { email, session, ek }
 try { account = JSON.parse(store.get('lidwake-account')); } catch {}
@@ -377,11 +378,11 @@ async function loadMacs() {
   renderAccount();
 }
 
-// Saves (or updates) the Mac this page is connected to in the account's vault.
+// Saves (or updates) the computer this page is connected to in the account's vault.
 async function rememberMac(host) {
   if (!account || !creds || creds.mode !== 'relay') return;
   const known = macs.find((m) => m.d === creds.d);
-  const name = host || (known && known.name) || 'Mac';
+  const name = host || (known && known.name) || 'Computer';
   if (known && known.k === creds.k && known.name === name) return;
   const mac = { d: creds.d, k: creds.k, name };
   await acctApi('PUT', '/vault/' + mac.d, { blob: await sealWith(await vaultKey(), mac) });
@@ -405,7 +406,7 @@ function disconnect() {
   store.del('lidwake-creds');
 }
 
-// forgetMacs: on sign-out, also forget the Mac this browser is connected to.
+// forgetMacs: on sign-out, also forget the computer this browser is connected to.
 function forgetAccount(forgetMacs) {
   account = null;
   macs = [];
@@ -437,21 +438,21 @@ function renderAccount() {
       el('button', { className: 'icon', textContent: '×', title: 'Remove from account', ariaLabel: 'Remove ' + m.name,
         onclick: () => removeMac(m) }));
   }));
-  if (!macs.length) $('macList').append(el('li', { className: 'empty', textContent: 'No Macs yet.' }));
+  if (!macs.length) $('macList').append(el('li', { className: 'empty', textContent: 'No computers yet.' }));
 
   const signup = loginMode === 'signup';
   for (const b of $('loginSeg').children) b.className = b.dataset.m === loginMode ? 'sel' : '';
   $('loginBtn').textContent = signup ? 'Create account' : 'Sign in';
   $('password').autocomplete = signup ? 'new-password' : 'current-password';
   $('loginHint').textContent = signup
-    ? 'Your password also encrypts your Macs’ links, so nobody else (not even this server) can read them. That means it can’t be reset: if you forget it, make a new account and open each Mac’s link again. Nothing is ever emailed to you.'
-    : 'Sign in to reach all your Macs from any device.';
+    ? 'Your password also encrypts your computers’ links, so nobody else (not even this server) can read them. That means it can’t be reset: if you forget it, make a new account and open each computer’s link again. Nothing is ever emailed to you.'
+    : 'Sign in to reach all your computers from any device.';
 
   if (!creds) {
-    $('authTitle').textContent = account ? 'Add your first Mac' : 'Connect to your Mac';
+    $('authTitle').textContent = account ? 'Add your first computer' : 'Connect to your computer';
     $('authText').replaceChildren('Run ', el('code', { textContent: account ? 'lidwake remote --open' : 'lidwake remote' }),
-      account ? ' on the Mac, or paste its link here. It’s saved to your account, so next time you just sign in.'
-        : ' on the Mac and open the link it prints, or paste that link here.');
+      account ? ' on the computer, or paste its link here. It’s saved to your account, so next time you just sign in.'
+        : ' on the computer and open the link it prints, or paste that link here.');
   }
 }
 
@@ -491,8 +492,8 @@ async function refresh() {
     apply(await api('status'));
     if ($('banner').dataset.kind) hideBanner();
   } catch (e) {
-    if (e instanceof OfflineError) showBanner(e.message + ' It reconnects automatically when the Mac wakes.', 'offline');
-    else if (e instanceof TypeError) showBanner('Can’t reach the Mac — it may be asleep, offline, or its address changed (run lidwake remote on the Mac).', 'offline');
+    if (e instanceof OfflineError) showBanner(e.message + ' It reconnects automatically when the computer wakes.', 'offline');
+    else if (e instanceof TypeError) showBanner('Can’t reach the computer — it may be asleep, offline, or its address changed (run lidwake remote on the computer).', 'offline');
     else if (e.message !== 'Wrong or missing access token') showBanner(e.message, 'error');
   }
 }
@@ -509,7 +510,7 @@ function apply(s) {
 function showAuth() {
   $('auth').hidden = false;
   $('app').hidden = true;
-  $('pill').textContent = account ? 'No Mac' : 'Locked';
+  $('pill').textContent = account ? 'No computer' : 'Locked';
   renderAccount();
 }
 function showBanner(msg, kind = 'error') { const b = $('banner'); b.textContent = msg; b.dataset.kind = kind; b.hidden = false; }
@@ -553,8 +554,8 @@ function render() {
   $('pill').className = 'pill' + (active ? ' on' : '');
   $('headline').textContent = active ? 'Staying awake — lid can be closed' : 'Not running';
   $('subline').textContent = active
-    ? `${state.host || 'Mac'} · since ${hhmm(state.started)}`
-    : `${state.host || 'Mac'} sleeps normally when its lid closes.`;
+    ? `${state.host || 'computer'} · since ${hhmm(state.started)}`
+    : `${state.host || 'computer'} sleeps normally when its lid closes.`;
   $('battery').textContent = state.battery == null ? 'n/a' : `${state.battery}%${state.ac ? ' · charging' : ''}`;
   $('elapsedWrap').hidden = !active;
 
@@ -588,13 +589,14 @@ function render() {
 
   const thenValue = active ? state.then : pendingThen;
   for (const b of $('then').children) {
+    if (b.dataset.v === 'hibernate') b.hidden = !(state && state.os === 'windows');   // Windows only
     const sel = b.dataset.v === thenValue;
     b.className = sel ? 'sel' : '';
     b.setAttribute('aria-checked', sel);
     b.disabled = busy;
   }
 
-  const thenWord = { sleep: '& sleep', shutdown: '& shut down', none: '' }[thenValue];
+  const thenWord = { sleep: '& sleep', hibernate: '& hibernate', shutdown: '& shut down', none: '' }[thenValue];
   $('startBtn').hidden = active;
   $('endBtn').hidden = !active;
   $('stopBtn').hidden = !active;
@@ -651,11 +653,11 @@ $('startBtn').addEventListener('click', async () => {
   render();
 });
 $('stopBtn').addEventListener('click', () => {
-  if (confirm('Stop LidWake? The Mac will sleep normally again (immediately, if the lid is closed).')) act('stop', {});
+  if (confirm('Stop LidWake? The computer will sleep normally again (immediately, if the lid is closed).')) act('stop', {});
 });
 $('endBtn').addEventListener('click', () => {
-  const what = state.then === 'shutdown' ? 'shut down' : 'go to sleep';
-  if (confirm(`End the session now? The Mac will ${what} and this page will lose connection.`)) act('end', {});
+  const what = { shutdown: 'shut down', hibernate: 'hibernate' }[state.then] || 'go to sleep';
+  if (confirm(`End the session now? The computer will ${what} and this page will lose connection.`)) act('end', {});
 });
 $('tokenForm').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -709,7 +711,7 @@ $('signOutBtn').addEventListener('click', () => {
 $('delAcctBtn').addEventListener('click', () => { $('deleteForm').hidden = false; $('delPw').focus(); });
 $('deleteForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!confirm('Delete your account and its saved Macs? Your Macs keep working through their links.')) return;
+  if (!confirm('Delete your account and its saved computers? Your computers keep working through their links.')) return;
   try {
     const { salt, iterations } = await acctApi('POST', '/auth/params', { email: account.email }, false);
     const { auth } = await deriveKeys($('delPw').value, salt, iterations);

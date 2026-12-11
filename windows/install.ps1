@@ -3,10 +3,14 @@
 #   powershell -ExecutionPolicy Bypass -File windows\install.ps1
 #   straight from GitHub:  irm https://raw.githubusercontent.com/aaryanbindage/Lidwake/main/windows/install.ps1 | iex
 #   $env:LIDWAKE_UPDATE = '1'   quiet reinstall for updates (keeps your settings)
+#   $env:RELAY_URL = 'https://x.onrender.com'   use your own relay for the remote control link
+#   $env:PUBLIC = 'cloudflare' | 'tailscale' | 'off'   other ways to reach the page (default: the relay)
+#   $env:REMOTE = '0'           skip the remote control server
 #
-# Puts lidwake.ps1 + the tray app in %LOCALAPPDATA%\Programs\LidWake, a `lidwake`
-# command on your PATH, and two sign-in entries: the tray app, and a safety check
-# that restores the lid close action if a session ever died.
+# Puts lidwake.ps1, the tray app and the remote control server (lidwaked) in
+# %LOCALAPPDATA%\Programs\LidWake, a `lidwake` command on your PATH, and sign-in
+# entries for the tray app, lidwaked, and a safety check that restores the lid close
+# action if a session ever died.
 
 $ErrorActionPreference = 'Stop'
 $repo = 'aaryanbindage/Lidwake'
@@ -40,20 +44,21 @@ if (-not $version) {
 }
 if (-not $version) { $version = 'unknown' }
 
-# The tray app holds the old scripts open; a running session is left alone (it already
-# has its code loaded and keeps working).
+# The tray app and lidwaked run the old scripts; a running session is left alone (it
+# already has its code loaded and keeps working).
 function Stop-Tray {
   Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -like '*LidWakeTray.ps1*' } |
+    Where-Object { $_.CommandLine -like '*LidWakeTray.ps1*' -or $_.CommandLine -like '*lidwaked.ps1*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 Step "Installing to $dest"
 Stop-Tray
 $null = New-Item -ItemType Directory -Force -Path $bin
-foreach ($f in 'lidwake.ps1', 'LidWakeTray.ps1', 'uninstall.ps1') {
+foreach ($f in 'lidwake.ps1', 'LidWakeTray.ps1', 'lidwaked.ps1', 'uninstall.ps1') {
   Copy-Item -LiteralPath (Join-Path $src $f) -Destination (Join-Path $dest $f) -Force
 }
+Copy-Item -LiteralPath (Join-Path (Split-Path $src) 'remote\index.html') -Destination (Join-Path $dest 'index.html') -Force
 $shim = "@echo off`r`n""%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"" -NoLogo -NoProfile -ExecutionPolicy Bypass -File ""%~dp0..\lidwake.ps1"" %*`r`nexit /b %ERRORLEVEL%`r`n"
 [IO.File]::WriteAllText((Join-Path $bin 'lidwake.cmd'), $shim, (New-Object Text.ASCIIEncoding))
 [IO.File]::WriteAllText((Join-Path $dest 'version'), $version + "`r`n")
@@ -81,6 +86,7 @@ Set-ItemProperty -Path $run -Name 'LidWakeRecover' -Value $recoverCmd
 
 # Can this account change the lid close action? (Some work PCs lock power settings.)
 . (Join-Path $dest 'lidwake.ps1')
+$script:Self = Join-Path $dest 'lidwake.ps1'
 $scheme = Get-ActiveScheme
 $lid = Get-LidActions $scheme
 if ($null -eq $lid) {
@@ -88,6 +94,28 @@ if ($null -eq $lid) {
 } elseif (-not (Set-LidActions $scheme $lid[0] $lid[1])) {
   Write-Host "! powercfg couldn't change the lid close action - your organization may manage power settings."
   Write-Host '  LidWake needs that to keep the PC awake with the lid closed.'
+}
+
+# Remote control: keep the mode and relay chosen earlier (e.g. tailscale) unless told otherwise.
+$remoteCmd = '"{0}" -NoLogo -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}"' -f $ps, (Join-Path $dest 'lidwaked.ps1')
+if ($env:REMOTE -eq '0') {
+  Set-Config 'REMOTE' '0'
+  Remove-ItemProperty -Path $run -Name 'LidWakeRemote' -ErrorAction SilentlyContinue
+} else {
+  if ((Get-Config 'REMOTE') -eq '0') { Set-Config 'REMOTE' '1' }
+  Set-ItemProperty -Path $run -Name 'LidWakeRemote' -Value $remoteCmd
+  Initialize-RemoteKeys
+  $mode = $env:PUBLIC
+  if (-not $mode) { $mode = Get-Config 'PUBLIC' }
+  if (-not $mode) { $mode = 'relay' }
+  $relay = $env:RELAY_URL
+  Step "Remote control: $mode"
+  try { Set-Public $mode $relay }
+  catch {
+    Write-Host "! couldn't turn on '$mode' ($($_.Exception.Message -replace '^lidwake: ', ''))"
+    Write-Host "  The page works on this PC for now. Retry later with: lidwake remote --public $mode"
+    Set-Public 'off' ''
+  }
 }
 
 Start-Process -FilePath $ps -WindowStyle Hidden -ArgumentList ('-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $dest 'LidWakeTray.ps1'))
@@ -98,3 +126,13 @@ Write-Host ''
 Write-Host 'Done. LidWake is in the tray (cup icon; it may be under the ^ arrow - drag it out to keep it visible).'
 Write-Host 'In a NEW terminal, try:   lidwake start --for 30m -b    then close the lid.'
 Write-Host 'Claude Code:              lidwake claude-hook --install'
+if ($env:REMOTE -ne '0') {
+  Write-Host ''
+  Invoke-Remote @()
+  if ((Get-Config 'PUBLIC') -eq 'relay') {
+    Write-Host ''
+    Write-Host '-> Opening the remote page. Sign in or create an account there to add this PC to it;'
+    Write-Host '   after that, signing in on any device takes you straight to this PC.'
+    try { Start-Process (Get-RemoteLink) } catch {}
+  }
+}

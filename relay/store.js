@@ -8,7 +8,7 @@
 // second key derived from the password that never leaves the browser.
 const fs = require('fs');
 
-const MAX_ITEMS = 50;   // Macs per account
+const MAX_ITEMS = 50;   // computers per account
 
 class LimitError extends Error {}
 
@@ -71,7 +71,7 @@ function pgStore(url, pgModule = require('pg')) {
     },
     async putVault(email, id, blob) {
       const others = (await q('select count(*)::int as n from vault where email = $1 and id <> $2', [email, id])).rows[0].n;
-      if (others >= MAX_ITEMS) throw new LimitError(`An account can hold up to ${MAX_ITEMS} Macs.`);
+      if (others >= MAX_ITEMS) throw new LimitError(`An account can hold up to ${MAX_ITEMS} computers.`);
       await q(`insert into vault (email, id, blob, updated) values ($1, $2, $3, $4)
         on conflict (email, id) do update set blob = excluded.blob, updated = excluded.updated`,
       [email, id, blob, new Date()]);
@@ -122,7 +122,7 @@ function fileStore(file) {
     },
     async putVault(email, id, blob) {
       const v = db.users[email].vault;
-      if (!v[id] && Object.keys(v).length >= MAX_ITEMS) throw new LimitError(`An account can hold up to ${MAX_ITEMS} Macs.`);
+      if (!v[id] && Object.keys(v).length >= MAX_ITEMS) throw new LimitError(`An account can hold up to ${MAX_ITEMS} computers.`);
       v[id] = { blob, updated: Date.now() };
       await save();
     },

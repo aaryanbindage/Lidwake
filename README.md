@@ -1,6 +1,6 @@
 # LidWake
 
-Keeps a laptop running **with the lid closed and no external monitor**: a MacBook, or a **Windows laptop** (see [Windows](#windows)). It ends when the first of your chosen events happens: Claude finishes, the battery gets low, a process exits, a timer runs out, and so on. You can change a running session from the terminal, the menu bar or tray, or **your phone** (Mac).
+Keeps a laptop running **with the lid closed and no external monitor**: a MacBook, or a **Windows laptop** (see [Windows](#windows)). It ends when the first of your chosen events happens: Claude finishes, the battery gets low, a process exits, a timer runs out, and so on. You can change a running session from the terminal, the menu bar or tray, or **your phone**.
 
 ## How it works (Mac)
 
@@ -205,6 +205,12 @@ How it works on Windows:
 - **Safeguards:** if the session is killed, the tray app notices within 30 s and puts your lid setting back. A check at sign-in does the same. `lidwake recover` does it by hand. A lid setting that was already "Do nothing" before LidWake is left alone.
 - Everything else works the same as on the Mac: the event list you can change mid-session, the battery and 12 h safety limits, signals, the Claude Code hook, `--display`, pipes, and `NTFY_URL` push notifications (the config is `%LOCALAPPDATA%\LidWake\config`).
 
+**Remote control from your phone** works on Windows too, with the same page, relay, accounts and end-to-end encryption as on the Mac (see [Remote control](#remote-control-any-device-anywhere)). The installer sets it up with the hosted relay and opens the page so you can sign in and add the PC to your account. `lidwake remote` prints the link, and the tray's **Remote control** menu opens or copies it.
+- The Windows server (`lidwaked`) only makes outgoing connections to the relay, so there's no firewall prompt. By default it answers only on this PC. `lidwake remote --lan on` also serves the page to your local network; Windows may ask once whether PowerShell can use the network.
+- `--public cloudflare` needs `cloudflared` (`winget install --id Cloudflare.cloudflared`), and `--public tailscale` needs [Tailscale](https://tailscale.com/download/windows).
+- Encryption uses Windows' own AES-GCM (CNG), in the same format as the Mac and the browser. The relay can't tell them apart.
+- If `lidwaked` stops, the tray app restarts it within 30 s. It also checks for crashed sessions, like the Mac's.
+
 **Tray app.** The cup icon in the notification area (it may be under the **^** arrow; drag it out to keep it visible) starts sessions, adds or removes events, adds 30 minutes to timers, and changes what happens at the end and whether the display stays on. It starts when you sign in.
 
 **Fake lock screen.** In the tray menu, turn on **Fake lock screen when the lid opens**. It asks for your Windows password once, to make sure it can check it; if that fails, it stays off. While a session runs, opening the lid or waking the screen then shows a full-screen cover with your blurred wallpaper, the clock, and your name and picture. Your **Windows account password** dismisses it; a Windows Hello PIN won't work. The PC isn't actually locked, so apps and Claude Code keep running.
@@ -213,7 +219,7 @@ How it works on Windows:
 - It's a privacy cover, **not real security**. Ctrl+Alt+Del can't be blocked by any app, and from there Task Manager can end it.
 - For it to replace the real lock, also turn on **Keep the display on**, and under *Settings → Accounts → Sign-in options* set *"If you've been away, when should Windows require you to sign in again?"* to **Never**. Otherwise the real lock screen can appear on top of it.
 
-Not on Windows yet: the remote control page and relay (`lidwake remote`), the thermal shutoff, and Handoff support.
+Not on Windows yet: the thermal shutoff, a QR code for the phone link, and Handoff support.
 
 To update, run the installer again (`$env:LIDWAKE_UPDATE=1` makes it quiet). To remove everything:
 ```powershell

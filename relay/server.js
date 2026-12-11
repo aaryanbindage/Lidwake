@@ -1,10 +1,10 @@
 'use strict';
-// LidWake relay — gives each Mac a permanent https address without the Mac
-// accepting inbound connections. The Mac (lidwaked) long-polls this server;
+// LidWake relay — gives each computer a permanent https address without the computer
+// accepting inbound connections. The computer (lidwaked) long-polls this server;
 // browsers post requests that are end-to-end encrypted (AES-256-GCM) with a key
-// that only the Mac and the link's #fragment know. This server only ever sees
+// that only the computer and the link's #fragment know. This server only ever sees
 // random device IDs and ciphertext. Optional accounts (accounts.js) keep each
-// user's Mac links in a database, encrypted in the browser with a key the server
+// user's computer links in a database, encrypted in the browser with a key the server
 // never sees. Deploy with ../render.yaml, or run: node relay/server.js
 const http = require('http');
 const crypto = require('crypto');
@@ -15,16 +15,16 @@ const { createAccounts } = require('./accounts');
 
 const PORT = Number(process.env.PORT) || 10000;
 const PAGE = fs.readFileSync(path.join(__dirname, '..', 'remote', 'index.html'));
-const POLL_MS = 25_000;        // how long a Mac's poll is held open
-const REPLY_MS = 25_000;       // how long a browser waits for the Mac
-const ONLINE_MS = 40_000;      // a Mac that polled this recently counts as online
+const POLL_MS = 25_000;        // how long a computer's poll is held open
+const REPLY_MS = 25_000;       // how long a browser waits for the computer
+const ONLINE_MS = 40_000;      // a computer that polled this recently counts as online
 const MAX_BODY = 64 * 1024;
 const MAX_PENDING = 20;        // per device
 const MAX_DEVICES = 10_000;
 
 const AGENT_ERRORS = {
-  undecryptable: 'The Mac couldn’t decrypt this request — this link is out of date. Get the current one on the Mac with: lidwake remote',
-  stale: 'The Mac rejected an expired request — check that this device’s clock is set correctly.',
+  undecryptable: 'The computer couldn’t decrypt this request — this link is out of date. Get the current one on the computer with: lidwake remote',
+  stale: 'The computer rejected an expired request — check that this device’s clock is set correctly.',
 };
 
 // id -> { seen, waiter, waitTimer, queue: [{id, data}], pending: Map(reqId -> {res, timer}) }
@@ -64,7 +64,7 @@ function readBody(req) {
   });
 }
 
-// The Mac proves it owns a device ID by sending the secret it was derived from.
+// The computer proves it owns a device ID by sending the secret it was derived from.
 // Stateless, so it survives relay restarts (Render's free tier restarts often).
 function agentId(req) {
   const secret = String(req.headers['x-agent-secret'] || '');
@@ -116,7 +116,7 @@ async function agentReply(req, res) {
     dev.pending.delete(body.id);
     clearTimeout(waiting.timer);
     if (typeof body.data === 'string') send(waiting.res, 200, { data: body.data });
-    else send(waiting.res, 400, { error: AGENT_ERRORS[body.error] || 'The Mac rejected the request.' });
+    else send(waiting.res, 400, { error: AGENT_ERRORS[body.error] || 'The computer rejected the request.' });
   }
   send(res, 200, { ok: true });
 }
@@ -126,13 +126,13 @@ async function browserCall(id, req, res) {
   if (typeof body.data !== 'string' || body.data.length > 48 * 1024) return send(res, 400, { error: 'bad request' });
   const dev = devices.get(id);
   const online = dev && (dev.waiter || Date.now() - dev.seen < ONLINE_MS);
-  if (!online) return send(res, 503, { error: 'The Mac is offline or asleep.' });
+  if (!online) return send(res, 503, { error: 'The computer is offline or asleep.' });
   if (dev.pending.size >= MAX_PENDING) return send(res, 429, { error: 'Too many requests — slow down.' });
 
   const reqId = crypto.randomBytes(12).toString('hex');
   const timer = setTimeout(() => {
     dev.pending.delete(reqId);
-    send(res, 504, { error: 'The Mac didn’t answer — it may have just gone to sleep.' });
+    send(res, 504, { error: 'The computer didn’t answer — it may have just gone to sleep.' });
   }, REPLY_MS);
   dev.pending.set(reqId, { res, timer });
   res.on('close', () => {

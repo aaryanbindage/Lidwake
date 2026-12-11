@@ -26,6 +26,29 @@ function LW {
   return ($out -join "`n")
 }
 
+# A plain HTTP call that returns @(status, body) instead of throwing on 4xx.
+function Http([string]$method, [string]$url, [string]$token, [string]$body) {
+  $req = [Net.HttpWebRequest]::Create($url)
+  $req.Method = $method
+  $req.Timeout = 60000
+  if ($token) { $req.Headers['Authorization'] = "Bearer $token" }
+  if ($body) {
+    $req.ContentType = 'application/json'
+    $b = [Text.Encoding]::UTF8.GetBytes($body)
+    $req.ContentLength = $b.Length
+    $st = $req.GetRequestStream(); $st.Write($b, 0, $b.Length); $st.Close()
+  }
+  try { $res = $req.GetResponse() } catch {
+    $e = $_.Exception
+    while ($e -and -not ($e -is [Net.WebException])) { $e = $e.InnerException }
+    if (-not $e -or -not $e.Response) { return @(0, "$($_.Exception.Message)") }
+    $res = $e.Response
+  }
+  $r = New-Object IO.StreamReader($res.GetResponseStream())
+  $t = $r.ReadToEnd(); $code = [int]$res.StatusCode; $res.Close()
+  return @($code, $t)
+}
+
 function Status { return (LW status --json) | ConvertFrom-Json }
 function Wait-Idle { for ($i = 0; $i -lt 40; $i++) { if (-not (Status).active) { return $true }; Start-Sleep -Milliseconds 500 }; return $false }
 function Last-Reason { return ([IO.File]::ReadAllText((Join-Path $state 'last'))).Split("`t")[1].Trim() }
@@ -35,6 +58,8 @@ function Last-Reason { return ([IO.File]::ReadAllText((Join-Path $state 'last'))
 $scheme = Get-ActiveScheme
 $lidBefore = Get-LidActions $scheme
 Write-Host "active scheme: $scheme   lid action (ac, dc): $(if ($lidBefore) { $lidBefore -join ', ' } else { 'none on this machine' })"
+# CI machines have no lid; an admin runner can still give the power plan the setting.
+if ($null -eq $lidBefore -and $env:CI) { $null = Set-LidActions $scheme 1 1; $lidBefore = Get-LidActions $scheme }
 $hasLid = $null -ne $lidBefore
 $lidOriginal = $lidBefore
 # Make sure a session has something to change and restore.
@@ -56,6 +81,12 @@ try {
   Check 'tray compiles' ($LASTEXITCODE -eq 0 -and ($out -join ' ') -match 'tray: compiled') ($out -join "`n")
   $ErrorActionPreference = 'Stop'
   Remove-Item Env:\LIDWAKE_TRAY_CHECK
+  $env:LIDWAKE_REMOTE_CHECK = '1'
+  $ErrorActionPreference = 'Continue'
+  $out = & $ps -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'lidwaked.ps1') 2>&1 | ForEach-Object { "$_" }
+  $ErrorActionPreference = 'Stop'
+  Check 'lidwaked compiles' ($LASTEXITCODE -eq 0 -and ($out -join ' ') -match 'lidwaked: compiled') ($out -join "`n")
+  Remove-Item Env:\LIDWAKE_REMOTE_CHECK
 
   # --- basics ---
   $o = LW help; Check 'help' ($code -eq 0 -and $o -match 'lidwake start')
@@ -173,8 +204,73 @@ try {
   $o = LW claude-hook --install
   Check 'claude-hook idempotent' ($o -match 'already installed')
 
+  # --- remote control, direct: the page and the token-protected API ---
+  Set-Config 'REMOTE_PORT' '17878'
+  Set-Config 'PUBLIC' 'off'
+  $daemonArgs = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $PSScriptRoot 'lidwaked.ps1')
+  $script:daemon = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList $daemonArgs
+  $base = 'http://127.0.0.1:17878'
+  $r = @(0, '')
+  for ($i = 0; $i -lt 60 -and $r[0] -ne 200; $i++) { Start-Sleep -Milliseconds 500; $r = Http GET "$base/" }
+  Check 'remote: serves the page' ($r[0] -eq 200 -and $r[1] -match 'LidWake') "$($r[0])"
+  $token = Get-Text $TokenFile
+  $r = Http GET "$base/api/status"; Check 'remote: no token -> 401' ($r[0] -eq 401) "$($r[0])"
+  $r = Http GET "$base/api/status" 'nope'; Check 'remote: wrong token -> 401' ($r[0] -eq 401) "$($r[0])"
+  $r = Http GET "$base/api/status" $token
+  $j = $r[1] | ConvertFrom-Json
+  Check 'remote: status' ($r[0] -eq 200 -and $j.os -eq 'windows' -and $j.active -eq $false) "$($r[0]) $($r[1])"
+  $r = Http POST "$base/api/start" $token '{"args":["--for","1h","--then","none"]}'
+  $j = $r[1] | ConvertFrom-Json
+  Check 'remote: start' ($r[0] -eq 200 -and $j.active -eq $true) "$($r[0]) $($r[1])"
+  $r = Http POST "$base/api/add" $token '{"args":["--cmd","calc"]}'
+  Check 'remote: --cmd refused' ($r[0] -eq 400 -and $r[1] -match 'remotely') "$($r[0]) $($r[1])"
+  $tid = @($j.conditions | Where-Object type -eq 'deadline')[0].id
+  $r = Http POST "$base/api/extend" $token ('{"id":' + $tid + ',"by":"30m"}')
+  Check 'remote: extend' ($r[0] -eq 200) "$($r[0]) $($r[1])"
+  $r = Http POST "$base/api/add" $token '{"args":["--claude"]}'
+  Check 'remote: add' ($r[0] -eq 200 -and $r[1] -match 'Claude finishes') "$($r[0]) $($r[1])"
+  $r = Http POST "$base/api/then" $token '{"action":"hibernate"}'
+  Check 'remote: then hibernate' ($r[0] -eq 200 -and ($r[1] | ConvertFrom-Json).then -eq 'hibernate') "$($r[0]) $($r[1])"
+  $null = Http POST "$base/api/then" $token '{"action":"none"}'
+  $r = Http POST "$base/api/stop" $token '{}'
+  Check 'remote: stop' ($r[0] -eq 200 -and ($r[1] | ConvertFrom-Json).active -eq $false) "$($r[0]) $($r[1])"
+  $r = Http POST "$base/api/nope" $token '{}'; Check 'remote: unknown endpoint -> 404' ($r[0] -eq 404) "$($r[0])"
+  $o = LW remote --url; Check 'remote --url' ($o.Trim() -eq "$base/#t=$token") $o
+  $o = LW remote; Check 'remote shows server running' ($o -match 'On this PC' -and $o -notmatch "isn't running") $o
+  Stop-Process -Id $script:daemon.Id -Force
+
+  # --- remote control through a relay (the real relay/server.js, end-to-end encrypted) ---
+  $node = Get-Command node -ErrorAction SilentlyContinue
+  if (-not $node) { Write-Host 'SKIP  relay tests (no node)' } else {
+    $env:PORT = '17999'
+    $script:relayProc = Start-Process -FilePath $node.Source -ArgumentList 'relay\server.js' -WorkingDirectory (Split-Path $PSScriptRoot) -WindowStyle Hidden -PassThru
+    Remove-Item Env:\PORT
+    $r = @(0, '')
+    for ($i = 0; $i -lt 40 -and $r[0] -ne 200; $i++) { Start-Sleep -Milliseconds 500; $r = Http GET 'http://127.0.0.1:17999/healthz' }
+    Check 'relay: running' ($r[0] -eq 200) "$($r[0])"
+    Set-Config 'PUBLIC' 'relay'
+    Set-Config 'RELAY_URL' 'http://127.0.0.1:17999'
+    $script:daemon = Start-Process -FilePath $ps -WindowStyle Hidden -PassThru -ArgumentList $daemonArgs
+    $link = (LW remote --url).Trim()
+    Check 'relay link has device id and key' ($link -match '^http://127\.0\.0\.1:17999/#d=([0-9a-f]{32})&k=([A-Za-z0-9_-]{43})$') $link
+    $d = $Matches[1]; $k = $Matches[2]
+    Check 'relay device id = sha256(secret)' ($d -eq (Get-RelayDeviceId))
+    $ErrorActionPreference = 'Continue'
+    $out = & $node.Source (Join-Path $PSScriptRoot 'test-relay.js') 'http://127.0.0.1:17999' $d $k 2>&1 | ForEach-Object { "$_" }
+    $ErrorActionPreference = 'Stop'
+    $out | ForEach-Object { Write-Host $_ }
+    $script:fails += @($out | Where-Object { $_ -like 'FAIL*' }).Count
+    if ($LASTEXITCODE -ne 0 -and -not ($out | Where-Object { $_ -like 'FAIL*' })) { Check 'relay test ran' $false ($out -join "`n") }
+    Stop-Process -Id $script:daemon.Id -Force
+    Stop-Process -Id $script:relayProc.Id -Force
+    $log = Get-Text $RemoteLogFile
+    if ($log) { Write-Host "lidwaked log:`n$log" }
+  }
+
   Check 'lid action back to how it started' (Lid-Restored)
 } finally {
+  if ($script:daemon) { Stop-Process -Id $script:daemon.Id -Force -ErrorAction SilentlyContinue }
+  if ($script:relayProc) { Stop-Process -Id $script:relayProc.Id -Force -ErrorAction SilentlyContinue }
   $ErrorActionPreference = 'Continue'
   & $ps -NoProfile -ExecutionPolicy Bypass -File $lw stop *> $null
   if ($hasLid) { $null = Set-LidActions $scheme $lidOriginal[0] $lidOriginal[1] }

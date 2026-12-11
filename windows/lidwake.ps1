@@ -28,7 +28,15 @@ $script:LastFile = Join-Path $StateDir 'last'                # epoch<TAB>reason
 $script:SigDir = Join-Path $StateDir 'signals'
 $script:LidBackupFile = Join-Path $StateDir 'lid-backup'     # scheme<TAB>ac<TAB>dc: lid actions to put back
 $script:LogFile = Join-Path $StateDir 'lidwake.log'
-$script:ConfigFile = Join-Path $StateDir 'config'            # KEY=value lines: NTFY_URL, FAKE_LOCK, DISPLAY
+$script:ConfigFile = Join-Path $StateDir 'config'            # KEY=value lines: NTFY_URL, FAKE_LOCK, DISPLAY, PUBLIC, ...
+$script:TokenFile = Join-Path $StateDir 'remote.token'
+$script:RelaySecretFile = Join-Path $StateDir 'relay.secret'   # proves this PC's identity to the relay
+$script:RelayKeyFile = Join-Path $StateDir 'relay.key'         # end-to-end encryption key (never sent to the relay)
+$script:PublicUrlFile = Join-Path $StateDir 'public.url'       # internet address of the web page, if enabled
+$script:RemotePidFile = Join-Path $StateDir 'lidwaked.pid'
+$script:RemoteLogFile = Join-Path $StateDir 'lidwaked.log'
+# Relay used when none is given (the same hosted one the Mac version uses).
+$script:DefaultRelayUrl = 'https://lidwake-relay.onrender.com'
 $script:Poll = 5
 $script:PowerCfg = Join-Path $env:SystemRoot 'System32\powercfg.exe'
 $script:PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -78,6 +86,9 @@ Options:
 Other:
   lidwake signal NAME              fire a signal (used by the Claude hook)
   lidwake claude-hook [--install]  show / install the Claude Code Stop hook
+  lidwake remote [--url|--open|--new-token|--restart]  remote control web address
+  lidwake remote --public relay URL|cloudflare|tailscale|off   reach it from anywhere
+  lidwake remote --lan on|off      also serve the page to your local network
   lidwake recover                  restore the lid close action if a session died
   lidwake version                  the installed version (git commit)
 
@@ -708,7 +719,7 @@ function Get-LidWakeStatus([switch]$Quick) {
     active = $active; started = $started; now = (Now); then = $then
     display = ($active -and (Get-Text $DisplayFile) -eq 'on')
     battery = (Get-BatteryPct); ac = [bool](Test-OnAC); sleepDisabled = $sd
-    host = $env:COMPUTERNAME; conditions = $conds; last = $last
+    host = $env:COMPUTERNAME; os = 'windows'; conditions = $conds; last = $last
   }
 }
 
@@ -805,6 +816,211 @@ function Invoke-ClaudeHook([string]$mode) {
   Say "Claude Code Stop hook installed in $settings"
 }
 
+# ---- remote control ------------------------------------------------------------
+
+function New-RandomBytes([int]$n) {
+  $b = New-Object byte[] $n
+  $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+  $rng.GetBytes($b); $rng.Dispose()
+  return , $b
+}
+function ConvertTo-Hex([byte[]]$bytes) { return (-join ($bytes | ForEach-Object { $_.ToString('x2') })) }
+
+# The web page's access token, the relay identity secret and the end-to-end key.
+# -New rotates the token and the key (old links stop working); the secret stays, so the
+# relay device ID (and accounts' saved entries) keep pointing at this PC.
+function Initialize-RemoteKeys([switch]$New) {
+  if ($New -or -not (Get-Text $TokenFile)) { Set-Text $TokenFile (ConvertTo-Hex (New-RandomBytes 16)) }
+  if (-not (Get-Text $RelaySecretFile)) { Set-Text $RelaySecretFile (ConvertTo-Hex (New-RandomBytes 32)) }
+  if ($New -or -not (Get-Text $RelayKeyFile)) {
+    Set-Text $RelayKeyFile ([Convert]::ToBase64String((New-RandomBytes 32)).TrimEnd('=').Replace('+', '-').Replace('/', '_'))
+  }
+}
+
+function Get-RelayDeviceId {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $h = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string](Get-Text $RelaySecretFile)))
+  $sha.Dispose()
+  return (ConvertTo-Hex $h).Substring(0, 32)
+}
+
+function Get-RemotePort { $p = Get-Config 'REMOTE_PORT'; if ($p -match '^\d+$') { return [int]$p }; return 7878 }
+
+# This PC's address on the local network (no packet is sent: UDP connect just picks a route).
+function Get-LanIP {
+  try {
+    $s = New-Object Net.Sockets.Socket([Net.Sockets.AddressFamily]::InterNetwork, [Net.Sockets.SocketType]::Dgram, [Net.Sockets.ProtocolType]::Udp)
+    $s.Connect('8.8.8.8', 53)
+    $ip = $s.LocalEndPoint.Address.ToString()
+    $s.Close()
+    return $ip
+  } catch { return $null }
+}
+
+function Find-Program([string]$name, [string[]]$paths) {
+  $c = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c) { return $c.Source }
+  foreach ($p in $paths) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
+  return $null
+}
+function Find-Cloudflared {
+  return Find-Program 'cloudflared.exe' @("$env:ProgramFiles\cloudflared\cloudflared.exe", "${env:ProgramFiles(x86)}\cloudflared\cloudflared.exe",
+    "$env:LOCALAPPDATA\Microsoft\WinGet\Links\cloudflared.exe")
+}
+function Find-Tailscale { return Find-Program 'tailscale.exe' @("$env:ProgramFiles\Tailscale\tailscale.exe") }
+
+function Get-RemoteProcess {
+  $t = Get-Text $RemotePidFile
+  if ($t -notmatch '^\d+$') { return $null }
+  $p = Get-CimInstance Win32_Process -Filter "ProcessId = $t" -ErrorAction SilentlyContinue
+  if ($p -and $p.CommandLine -like '*lidwaked.ps1*') { return $p }
+  return $null
+}
+
+# cloudflared outlives a killed lidwaked; stop the ones that tunnel to our port.
+function Stop-OrphanTunnels {
+  $port = Get-RemotePort
+  Get-CimInstance Win32_Process -Filter "Name = 'cloudflared.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like "*--url http://127.0.0.1:$port*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Stop-Remote {
+  $p = Get-RemoteProcess
+  if ($p) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+  Stop-OrphanTunnels
+  Remove-Quiet $RemotePidFile
+}
+
+function Start-Remote {
+  if ((Get-Config 'REMOTE') -eq '0') { return }
+  $d = Join-Path (Split-Path $script:Self) 'lidwaked.ps1'
+  if (-not (Test-Path -LiteralPath $d)) { return }
+  Start-Process -FilePath $PowerShellExe -WindowStyle Hidden -ArgumentList ('-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $d)
+}
+
+function Restart-Remote { Stop-Remote; Start-Sleep -Milliseconds 300; Start-Remote }
+
+# Public (internet) access: lidwaked runs the relay client or a Cloudflare quick tunnel
+# itself (and writes the tunnel's URL to PublicUrlFile); Tailscale Funnel is set up here.
+function Set-Public([string]$mode, [string]$relayUrl) {
+  $ErrorActionPreference = 'Continue'   # native tools' stderr isn't an error here; Fail still throws
+  $name = $null
+  switch ($mode) {
+    'relay' {
+      $url = $relayUrl
+      if (-not $url) { $url = Get-Config 'RELAY_URL' }
+      if (-not $url) { $url = $DefaultRelayUrl }
+      $url = $url.TrimEnd('/')
+      if ($url -notmatch '^https://[^/#?]+$') { Fail 'usage: lidwake remote --public relay https://your-relay.onrender.com' }
+      Say "Checking $url (a sleeping Render free instance can take a minute to wake)..."
+      $ok = $false
+      try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $null = Invoke-WebRequest -UseBasicParsing -Uri "$url/healthz" -TimeoutSec 90
+        $ok = $true
+      } catch {}
+      if (-not $ok) { Fail "no LidWake relay answering at $url" }
+      Set-Config 'RELAY_URL' $url
+    }
+    'cloudflare' {
+      if (-not (Find-Cloudflared)) { Fail "cloudflared isn't installed - run: winget install --id Cloudflare.cloudflared" }
+    }
+    'tailscale' {
+      $ts = Find-Tailscale
+      if (-not $ts) { Fail "Tailscale isn't installed - get it at https://tailscale.com/download/windows and sign in" }
+      & $ts funnel --bg (Get-RemotePort)
+      if ($LASTEXITCODE -ne 0) { Fail "couldn't enable Tailscale Funnel - approve it via the link above, then retry" }
+      try { $name = ([string]((& $ts status --json --peers=false) -join "`n" | ConvertFrom-Json).Self.DNSName).TrimEnd('.') } catch {}
+      if (-not $name) { Fail "couldn't read this PC's Tailscale name" }
+    }
+    'off' { }
+    default { Fail 'usage: lidwake remote --public relay URL|cloudflare|tailscale|off' }
+  }
+  if ((Get-Config 'PUBLIC') -eq 'tailscale' -and $mode -ne 'tailscale') {
+    $ts = Find-Tailscale
+    if ($ts) { $null = & $ts funnel reset 2>&1 }
+  }
+  Set-Config 'PUBLIC' $mode
+  Remove-Quiet $PublicUrlFile
+  if ($mode -eq 'tailscale') { Set-Text $PublicUrlFile "https://$name/" }
+  Restart-Remote
+  if ($mode -eq 'cloudflare') {
+    Say 'Starting Cloudflare tunnel...'
+    for ($i = 0; $i -lt 30; $i++) { if (Get-Text $PublicUrlFile) { break }; Start-Sleep -Milliseconds 500 }
+  }
+}
+
+# The link to open the remote page with, from anywhere if public access is on.
+function Get-RemoteLink {
+  Initialize-RemoteKeys
+  $mode = Get-Config 'PUBLIC'
+  if ($mode -eq 'relay' -and (Get-Config 'RELAY_URL')) {
+    return '{0}/#d={1}&k={2}' -f (Get-Config 'RELAY_URL').TrimEnd('/'), (Get-RelayDeviceId), (Get-Text $RelayKeyFile)
+  }
+  $pub = Get-Text $PublicUrlFile
+  if ($pub) { return "$pub#t=$(Get-Text $TokenFile)" }
+  return "http://127.0.0.1:$(Get-RemotePort)/#t=$(Get-Text $TokenFile)"
+}
+
+function Invoke-Remote($argv) {
+  $argv = @($argv)
+  $a0 = ''; if ($argv.Count -gt 0) { $a0 = [string]$argv[0] }
+  $a1 = ''; if ($argv.Count -gt 1) { $a1 = [string]$argv[1] }
+  $a2 = ''; if ($argv.Count -gt 2) { $a2 = [string]$argv[2] }
+  switch ($a0) {
+    '--new-token' {
+      Initialize-RemoteKeys -New
+      Restart-Remote
+      Say 'New token and encryption key created; old links stop working.'
+    }
+    '--public' { Set-Public $a1 $a2 }
+    '--restart' { Restart-Remote; Say 'Restarted the remote server.'; return }
+    '--lan' {
+      if ($a1 -notin 'on', 'off') { Fail 'usage: lidwake remote --lan on|off' }
+      Set-Config 'REMOTE_LAN' $(if ($a1 -eq 'on') { '1' } else { '0' })
+      Restart-Remote
+      if ($a1 -eq 'on') { Say 'If Windows asks whether PowerShell may use your network, allow it on private networks.' }
+    }
+    { $_ -in '--url', '--open' } {
+      $link = Get-RemoteLink
+      if ($a0 -eq '--url') { Say $link; return }
+      Start-Process $link
+      if ((Get-Config 'PUBLIC') -eq 'relay') { Say 'Opened the remote page. Sign in there (or create an account) to save this PC to it.' }
+      return
+    }
+    '' { }
+    default { Fail 'usage: lidwake remote [--url|--open|--new-token|--restart|--public MODE|--lan on|off]' }
+  }
+  Initialize-RemoteKeys
+  $token = Get-Text $TokenFile
+  $port = Get-RemotePort
+  $mode = Get-Config 'PUBLIC'; if (-not $mode) { $mode = 'off' }
+  $pub = Get-Text $PublicUrlFile
+  Say 'From any device, anywhere:'
+  if ($mode -eq 'relay') {
+    Say "  $(Get-RemoteLink)"
+    Say "  (permanent link, end-to-end encrypted - the relay can't read or send commands)"
+  } elseif ($pub) {
+    Say "  $pub#t=$token"
+    if ($mode -eq 'cloudflare') { Say '  (Cloudflare quick-tunnel address - it changes when the PC restarts)' }
+  } elseif ($mode -eq 'off') {
+    Say '  off - enable with: lidwake remote --public relay'
+    Say '        (or: --public cloudflare, --public tailscale)'
+  } else {
+    Say "  tunnel is starting or failing - see $RemoteLogFile"
+  }
+  if ((Get-Config 'REMOTE_LAN') -eq '1') {
+    $ip = Get-LanIP
+    Say 'On the same network:'
+    Say "  http://$(if ($ip) { $ip } else { $env:COMPUTERNAME })`:$port/#t=$token"
+  } else {
+    Say "On this PC: http://127.0.0.1:$port/#t=$token   (local network: lidwake remote --lan on)"
+  }
+  Say "Links contain your access token - don't share them. Reset: lidwake remote --new-token"
+  if (-not (Get-RemoteProcess)) { Say "Note: the remote server (lidwaked) isn't running - run: lidwake remote --restart" }
+}
+
 function Invoke-Main($argv) {
   $argv = @($argv)
   # Something piped in and no subcommand (or just options): the pipe is the event.
@@ -828,7 +1044,7 @@ function Invoke-Main($argv) {
     'signal' { Invoke-Signal $a1 }
     'claude-hook' { Invoke-ClaudeHook $a1 }
     'recover' { Invoke-Recover $a1 }
-    'remote' { Fail 'remote control (the phone page) is macOS-only for now' }
+    'remote' { Invoke-Remote $rest }
     'version' { $v = Get-Text (Join-Path (Split-Path $script:Self) 'version'); if ($v) { Say $v } else { Say 'unknown' } }
     '_run' { Invoke-Session }
     '_notify' { Send-Notify $a1 }

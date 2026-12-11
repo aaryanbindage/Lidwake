@@ -9,14 +9,19 @@ $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $lw = Join-Path $dest 'lidwake.ps1'
 if (-not (Test-Path -LiteralPath $lw)) { $lw = Join-Path $PSScriptRoot 'lidwake.ps1' }
-if (Test-Path -LiteralPath $lw) { & $ps -NoLogo -NoProfile -ExecutionPolicy Bypass -File $lw stop }
-
-Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-  Where-Object { $_.CommandLine -like '*LidWakeTray.ps1*' } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $lw) {
+  & $ps -NoLogo -NoProfile -ExecutionPolicy Bypass -File $lw stop
+  & $ps -NoLogo -NoProfile -ExecutionPolicy Bypass -File $lw remote --public off *> $null   # also turns off Tailscale Funnel
+}
 
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-foreach ($n in 'LidWake', 'LidWakeRecover') { Remove-ItemProperty -Path $run -Name $n -ErrorAction SilentlyContinue }
+foreach ($n in 'LidWake', 'LidWakeRecover', 'LidWakeRemote') { Remove-ItemProperty -Path $run -Name $n -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -like '*LidWakeTray.ps1*' -or $_.CommandLine -like '*lidwaked.ps1*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name = 'cloudflared.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -like '*--url http://127.0.0.1:*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 $userPath = [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)

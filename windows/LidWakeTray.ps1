@@ -555,6 +555,17 @@ function Update-Menu {
     }
   }
 
+  $remote = Add-Item $Menu 'Remote control (phone)'
+  $null = Add-Item $remote 'Open the remote page' { Invoke-Safely { Invoke-Remote @('--open') } }
+  $null = Add-Item $remote 'Copy the link (open it on your phone)' {
+    Invoke-Safely {
+      [System.Windows.Forms.Clipboard]::SetText((Get-RemoteLink))
+      $Tray.ShowBalloonTip(4000, 'LidWake', "Link copied. It contains your access key - don't share it.", [System.Windows.Forms.ToolTipIcon]::Info)
+    }
+  }
+  $mode = Get-Config 'PUBLIC'; if (-not $mode) { $mode = 'off' }
+  $null = Add-Item $remote "Reachable from: $(@{ relay = 'anywhere (relay)'; cloudflare = 'anywhere (Cloudflare)'; tailscale = 'anywhere (Tailscale)'; off = 'this PC only' }[$mode])" -enabled $false
+
   Add-Separator
   if ($s.active) {
     $null = Add-Item $Menu "End now (then: $($s.then))" { Invoke-Safely { Invoke-End } }
@@ -583,7 +594,11 @@ function Update-Tray {
     [LidWakeWin.FakeLock]::Armed = $active -and ((Get-Config 'FAKE_LOCK') -eq '1')
     # Watchdog: if a session died without cleaning up, put the lid action back (every ~30 s).
     $script:Ticks++
-    if (-not $active -and ($script:Ticks % 10) -eq 0) { Invoke-Recover '--if-crashed' }
+    if (($script:Ticks % 10) -eq 0) {
+      if (-not $active) { Invoke-Recover '--if-crashed' }
+      # Keep the remote server running (what launchd's KeepAlive does on a Mac).
+      if (-not (Get-RemoteProcess)) { Start-Remote }
+    }
   } catch {}
 }
 
