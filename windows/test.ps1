@@ -59,7 +59,12 @@ $scheme = Get-ActiveScheme
 $lidBefore = Get-LidActions $scheme
 Write-Host "active scheme: $scheme   lid action (ac, dc): $(if ($lidBefore) { $lidBefore -join ', ' } else { 'none on this machine' })"
 # CI machines have no lid; an admin runner can still give the power plan the setting.
-if ($null -eq $lidBefore -and $env:CI) { $null = Set-LidActions $scheme 1 1; $lidBefore = Get-LidActions $scheme }
+if ($null -eq $lidBefore -and $env:CI) {
+  $null = Invoke-PowerCfg -attributes $SubButtons $LidAction -ATTRIB_HIDE
+  $null = Set-LidActions $scheme 1 1
+  $lidBefore = Get-LidActions $scheme
+  Write-Host "CI: gave the plan a lid setting: $(if ($lidBefore) { $lidBefore -join ', ' } else { 'not possible here' })"
+}
 $hasLid = $null -ne $lidBefore
 $lidOriginal = $lidBefore
 # Make sure a session has something to change and restore.
