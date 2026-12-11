@@ -490,13 +490,16 @@ function Complete-Session([string]$reason, [string]$action) {
 
 function Invoke-Session {
   Write-SessionPid $PID
-  Set-Text $StartedFile ([string](Now))
+  Remove-Quiet $StartedFile
   Initialize-PowerApi
   if (-not (Disable-LidSleep)) {
     $null = Restore-LidSleep
     Remove-Quiet @($PidFile, $StartedFile)
     Fail "couldn't change the lid close action with powercfg (is it managed by your organization?)"
   }
+  $null = [LidWakePower]::SetThreadExecutionState([uint32]2147483649)
+  # Written only now: `start -b` waits for it, so it never reports success before the lid is handled.
+  Set-Text $StartedFile ([string](Now))
   $script:Finished = $false
   $script:WasAC = $false
   try {
@@ -556,7 +559,10 @@ function Invoke-Start($argv) {
       Start-Process -FilePath $PowerShellExe -WindowStyle Hidden `
         -ArgumentList ('-NoLogo -NoProfile -ExecutionPolicy Bypass -File "{0}" _run' -f $script:Self)
       $ok = $false
-      for ($i = 0; $i -lt 40; $i++) { if (Test-Running) { $ok = $true; break }; Start-Sleep -Milliseconds 250 }
+      for ($i = 0; $i -lt 60; $i++) {
+        if ((Test-Running) -and (Test-Path -LiteralPath $StartedFile)) { $ok = $true; break }
+        Start-Sleep -Milliseconds 250
+      }
       if (-not $ok) { Fail "failed to start - see $LogFile" }
       Say 'LidWake is keeping this PC awake with the lid closed. Events:'
       Write-Conditions
