@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="LidWake">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23007aff'/%3E%3Crect x='14' y='20' width='36' height='22' rx='3' fill='none' stroke='white' stroke-width='4'/%3E%3Cpath d='M8 46h48' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
 <title>LidWake Remote</title>
 <style>
   :root {
@@ -57,8 +60,11 @@
   .add .row { display: flex; gap: 8px; }
   .add .row > * { flex: 1; min-width: 0; }
   .add .row > button { flex: 0 0 auto; }
+  .add .row > input[hidden] + button { flex: 1; }
   .seg { display: flex; background: var(--chip); border-radius: 10px; padding: 3px; }
-  .seg button { flex: 1; border: 0; background: transparent; min-height: 36px; font-weight: 500; color: var(--muted); }
+  .seg button { flex: 1; border: 0; background: transparent; min-height: 36px; font-weight: 500; color: var(--muted);
+    padding: 6px 4px; white-space: nowrap; }
+  @media (max-width: 400px) { #then button { font-size: 15px; } }
   .seg button.sel { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
   .actions { display: grid; gap: 10px; }
   .actions button { width: 100%; }
@@ -70,16 +76,36 @@
   code { font-size: 13px; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
   [hidden] { display: none !important; }
   .hdr { display: flex; align-items: center; gap: 8px; }
+  .pill.off { background: var(--danger-bg); color: var(--danger); }
+  .pill.busy::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+    background: currentColor; vertical-align: 1px; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
   #macSelect { width: 100%; margin-bottom: 14px; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .btns button { flex: 1; }
   #loginSeg { margin-bottom: 0; }
   #loginForm { margin-top: 12px; padding-top: 0; }
+  .pw { position: relative; display: flex; }
+  .pw input { flex: 1; min-width: 0; padding-right: 64px; }
+  .pw button { position: absolute; right: 4px; top: 4px; bottom: 4px; min-height: 0; border: 0; background: transparent;
+    font-size: 14px; color: var(--accent); padding: 0 10px; }
+  .banner { display: flex; gap: 10px; align-items: flex-start; }
+  .banner span { flex: 1; }
+  .banner button { min-height: 0; padding: 0 4px; border: 0; background: transparent; color: inherit; font-size: 18px; line-height: 1.1; }
+  .banner.info { background: var(--chip); color: var(--text); }
+  .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--accent);
+    animation: spin .8s linear infinite; flex: 0 0 auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #waiting .row { display: flex; gap: 12px; align-items: center; }
+  .os { font-size: 12px; color: var(--muted); }
+  footer { text-align: center; font-size: 12px; color: var(--muted); margin-top: 24px; }
+  @media (prefers-reduced-motion: reduce) { .spinner, .pill.busy::before { animation: none; } }
 
   /* Desktop / tablet: events on the right, controls on the left. */
   @media (min-width: 860px) {
     main { max-width: 980px; padding-top: 32px; }
-    .narrow { max-width: 520px; }
+    .narrow { max-width: 520px; margin-left: auto; margin-right: auto; }
+    main.single header, main.single #banner { max-width: 520px; margin-left: auto; margin-right: auto; }
     #app {
       display: grid; column-gap: 18px; align-items: start;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
@@ -101,7 +127,7 @@
     </div>
   </header>
 
-  <div id="banner" class="banner err" hidden></div>
+  <div id="banner" class="banner err" role="alert" hidden><span id="bannerText"></span><button id="bannerX" type="button" aria-label="Dismiss">×</button></div>
   <select id="macSelect" class="narrow" aria-label="computer" hidden></select>
 
   <section id="acct" class="card narrow" hidden>
@@ -129,7 +155,11 @@
     </div>
     <form id="loginForm" class="add" style="border:0">
       <input id="email" type="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="Email" aria-label="Email" required>
-      <input id="password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" minlength="8" required>
+      <div class="pw">
+        <input id="password" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" minlength="8" required>
+        <button id="pwShow" type="button" aria-label="Show password">Show</button>
+      </div>
+      <input id="password2" type="password" autocomplete="new-password" placeholder="Password again" aria-label="Password again" hidden>
       <button id="loginBtn" class="primary">Sign in</button>
     </form>
     <p id="loginHint" class="hint"></p>
@@ -144,6 +174,20 @@
         <button class="primary">Save</button>
       </div>
     </form>
+  </section>
+
+  <section id="waiting" class="card narrow" hidden>
+    <div class="row">
+      <div id="waitSpin" class="spinner"></div>
+      <div>
+        <p id="waitTitle" class="big" style="margin:0">Connecting…</p>
+        <p id="waitText" class="muted" style="margin:2px 0 0"></p>
+      </div>
+    </div>
+    <div class="btns" id="waitBtns" hidden>
+      <button id="retryBtn">Try again</button>
+      <button id="otherBtn" hidden>Other computers</button>
+    </div>
   </section>
 
   <div id="app" hidden>
@@ -188,6 +232,7 @@
     </div>
     <p id="last" class="hint a-last" style="text-align:center;margin-top:16px"></p>
   </div>
+  <footer id="foot" hidden>End-to-end encrypted: this server can’t read your commands or see your computers.</footer>
 </main>
 
 <script>
@@ -220,11 +265,24 @@ function saveCreds(c) {
   store.set('lidwake-creds', JSON.stringify(c));
 }
 let keyPromise = null;
-const fromHash = credsFromFragment(location.hash);
-if (fromHash) {
-  saveCreds(fromHash);
+// Reads a link's #fragment into creds. Also runs when a link is opened in a tab that already
+// has this page, which only changes the fragment and doesn't reload.
+function takeFragment() {
+  const c = credsFromFragment(location.hash);
+  if (!c) return false;
+  saveCreds(c);
   history.replaceState(null, '', location.pathname);   // keep the key out of the address bar
+  return true;
 }
+takeFragment();
+addEventListener('hashchange', () => {
+  if (!takeFragment()) return;
+  state = null;
+  listKey = '';
+  hideBanner();
+  renderAccount();
+  refresh();
+});
 
 let state = null;          // last /api/status
 let clockOffset = 0;       // server clock minus ours, seconds
@@ -325,6 +383,7 @@ try { account = JSON.parse(store.get('lidwake-account')); } catch {}
 let macs = [];             // decrypted vault: [{ d, k, name }]
 let vaultKeyPromise = null;
 let loginMode = 'signin';
+let loggingIn = false;
 let acctOpen = false;
 const ITERATIONS = 600000;
 const utf8 = (s) => new TextEncoder().encode(s);
@@ -373,18 +432,19 @@ async function loadMacs() {
     try { const m = await unsealWith(key, item.blob); if (m.d === item.id) list.push(m); } catch {}
   }
   macs = list;
-  if (creds && creds.mode === 'relay') await rememberMac(state && state.host);
+  if (creds && creds.mode === 'relay') await rememberMac(state && state.host, state && state.os);
   else if (!creds && macs.length) useMac(macs.find((m) => m.d === store.get('lidwake-last')) || macs[macs.length - 1]);
   renderAccount();
 }
 
 // Saves (or updates) the computer this page is connected to in the account's vault.
-async function rememberMac(host) {
+async function rememberMac(host, os) {
   if (!account || !creds || creds.mode !== 'relay') return;
   const known = macs.find((m) => m.d === creds.d);
   const name = host || (known && known.name) || 'Computer';
-  if (known && known.k === creds.k && known.name === name) return;
-  const mac = { d: creds.d, k: creds.k, name };
+  os = os || (known && known.os) || '';
+  if (known && known.k === creds.k && known.name === name && (known.os || '') === os) return;
+  const mac = { d: creds.d, k: creds.k, name, os };
   await acctApi('PUT', '/vault/' + mac.d, { blob: await sealWith(await vaultKey(), mac) });
   macs = macs.filter((m) => m.d !== mac.d).concat(mac);
   renderAccount();
@@ -395,9 +455,11 @@ function useMac(mac) {
   store.set('lidwake-last', mac.d);
   state = null;
   listKey = '';
-  $('app').hidden = true;
+  hideBanner();
   refresh();
 }
+const OS_NAME = { windows: 'Windows', mac: 'Mac', macos: 'Mac', darwin: 'Mac' };
+const currentMac = () => creds && creds.mode === 'relay' && macs.find((m) => m.d === creds.d);
 
 function disconnect() {
   creds = null;
@@ -419,12 +481,12 @@ function forgetAccount(forgetMacs) {
 
 function renderAccount() {
   $('acctBtn').hidden = !accountsOn;
-  $('acctBtn').textContent = account ? 'Account' : 'Sign in';
   $('acct').hidden = !(acctOpen && account);
   $('login').hidden = !(accountsOn && !account && (acctOpen || !creds));
+  $('acctBtn').textContent = acctOpen ? 'Done' : account ? 'Account' : 'Sign in';
 
   const sel = $('macSelect');
-  sel.hidden = !(account && macs.length > 1 && creds);
+  sel.hidden = !(account && macs.length > 1 && creds && !acctOpen);
   sel.replaceChildren(...macs.map((m) => el('option', { value: m.d, textContent: m.name })));
   if (creds) sel.value = creds.d;
 
@@ -433,7 +495,7 @@ function renderAccount() {
     const current = creds && creds.d === m.d;
     return el('li', { className: 'event' },
       el('div', { className: 'txt' }, el('div', { textContent: m.name }),
-        current ? el('div', { className: 'muted', textContent: 'Connected' }) : null),
+        el('div', { className: 'muted', textContent: [OS_NAME[m.os], current ? 'This one' : ''].filter(Boolean).join(' · ') })),
       current ? null : el('button', { className: 'small', textContent: 'Open', onclick: () => { acctOpen = false; useMac(m); renderAccount(); } }),
       el('button', { className: 'icon', textContent: '×', title: 'Remove from account', ariaLabel: 'Remove ' + m.name,
         onclick: () => removeMac(m) }));
@@ -441,12 +503,19 @@ function renderAccount() {
   if (!macs.length) $('macList').append(el('li', { className: 'empty', textContent: 'No computers yet.' }));
 
   const signup = loginMode === 'signup';
-  for (const b of $('loginSeg').children) b.className = b.dataset.m === loginMode ? 'sel' : '';
-  $('loginBtn').textContent = signup ? 'Create account' : 'Sign in';
+  for (const b of $('loginSeg').children) {
+    b.className = b.dataset.m === loginMode ? 'sel' : '';
+    b.setAttribute('aria-selected', b.dataset.m === loginMode);
+  }
+  if (!loggingIn) $('loginBtn').textContent = signup ? 'Create account' : 'Sign in';
   $('password').autocomplete = signup ? 'new-password' : 'current-password';
+  $('password').placeholder = signup ? 'Password (8+ characters)' : 'Password';
+  $('password2').hidden = !signup;
+  $('password2').required = signup;
   $('loginHint').textContent = signup
     ? 'Your password also encrypts your computers’ links, so nobody else (not even this server) can read them. That means it can’t be reset: if you forget it, make a new account and open each computer’s link again. Nothing is ever emailed to you.'
-    : 'Sign in to reach all your computers from any device.';
+    : creds ? 'Sign in to save this computer and reach all your computers from any device.'
+      : 'Sign in to reach all your computers from any device.';
 
   if (!creds) {
     $('authTitle').textContent = account ? 'Add your first computer' : 'Connect to your computer';
@@ -486,34 +555,97 @@ async function act(path, body) {
   }
 }
 
-async function refresh() {
+// One status call at a time: a call to an asleep computer can take ~25s, longer than the
+// refresh interval. A reply meant for a computer we've since switched away from is dropped.
+let refreshing = null;
+let offline = false;
+function refresh() {
   if (!creds) return showAuth();
-  try {
-    apply(await api('status'));
-    if ($('banner').dataset.kind) hideBanner();
-  } catch (e) {
-    if (e instanceof OfflineError) showBanner(e.message + ' It reconnects automatically when the computer wakes.', 'offline');
-    else if (e instanceof TypeError) showBanner('Can’t reach the computer — it may be asleep, offline, or its address changed (run lidwake remote on the computer).', 'offline');
-    else if (e.message !== 'Wrong or missing access token') showBanner(e.message, 'error');
-  }
+  if (refreshing && refreshing.creds === creds) return refreshing.p;
+  const asked = creds;
+  if (!state) showWaiting();
+  const p = api('status').then((s) => {
+    if (creds !== asked) return;
+    offline = false;
+    apply(s);
+    if ($('banner').dataset.kind === 'offline') hideBanner();
+  }, (e) => {
+    if (creds !== asked) return;
+    if (e.message === 'Wrong or missing access token') return;
+    const unreachable = e instanceof OfflineError || e instanceof TypeError;
+    offline = unreachable;
+    const msg = e instanceof TypeError
+      ? 'Can’t reach the computer. It may be asleep or offline, or its address changed (run lidwake remote on it).'
+      : e.message;
+    if (!state) showWaiting(unreachable ? 'offline' : 'error', msg);
+    else showBanner(unreachable ? msg + ' This page reconnects by itself when it wakes.' : msg, unreachable ? 'offline' : 'error');
+    renderPill();
+  }).finally(() => { if (refreshing && refreshing.p === p) refreshing = null; });
+  refreshing = { creds, p };
+  return p;
 }
 
 function apply(s) {
   state = s;
   clockOffset = s.now - Date.now() / 1000;
   $('auth').hidden = true;
+  $('waiting').hidden = true;
   $('app').hidden = false;
+  layout();
   render();
-  if (account) rememberMac(s.host).catch(() => {});
+  if (account) rememberMac(s.host, s.os).catch(() => {});
+}
+
+// The connecting / offline card shown until the first status arrives.
+function showWaiting(kind = 'connecting', msg = '') {
+  const known = currentMac();
+  const name = (state && state.host) || (known && known.name) || 'your computer';
+  $('auth').hidden = true;
+  $('app').hidden = true;
+  $('waiting').hidden = false;
+  $('waitSpin').hidden = kind !== 'connecting';
+  $('waitTitle').textContent = kind === 'connecting' ? `Connecting to ${name}…`
+    : kind === 'offline' ? `${name} is offline` : 'Couldn’t connect';
+  $('waitText').textContent = kind === 'connecting' ? 'This can take a few seconds.'
+    : kind === 'offline' ? 'It may be asleep, shut down, or not connected to the internet. This page keeps trying and connects as soon as it’s back.' : msg;
+  $('waitBtns').hidden = kind === 'connecting';
+  $('otherBtn').hidden = !(account && macs.length > 1);
+  layout();
+  renderPill(kind);
 }
 
 function showAuth() {
   $('auth').hidden = false;
   $('app').hidden = true;
-  $('pill').textContent = account ? 'No computer' : 'Locked';
+  $('waiting').hidden = true;
+  layout();
+  renderPill();
   renderAccount();
 }
-function showBanner(msg, kind = 'error') { const b = $('banner'); b.textContent = msg; b.dataset.kind = kind; b.hidden = false; }
+
+// Single column (narrow cards centered) unless the full controls are showing.
+function layout() {
+  document.querySelector('main').classList.toggle('single', $('app').hidden);
+  $('foot').hidden = !(creds && creds.mode === 'relay');
+}
+
+function renderPill(kind) {
+  const p = $('pill');
+  let text, cls = '';
+  if (!creds) text = 'Not connected';
+  else if (kind === 'connecting' || (!state && !offline)) { text = 'Connecting'; cls = 'busy'; }
+  else if (offline) { text = 'Offline'; cls = 'off'; }
+  else if (state && state.active) { text = 'Awake'; cls = 'on'; }
+  else text = state ? 'Idle' : '…';
+  p.textContent = text;
+  p.className = 'pill ' + cls;
+}
+function showBanner(msg, kind = 'error') {
+  $('bannerText').textContent = msg;
+  $('banner').className = 'banner ' + (kind === 'info' ? 'info' : 'err');
+  $('banner').dataset.kind = kind;
+  $('banner').hidden = false;
+}
 function hideBanner() { $('banner').hidden = true; $('banner').dataset.kind = ''; }
 
 const now = () => Date.now() / 1000 + clockOffset;
@@ -550,8 +682,7 @@ function tick() {
 function render() {
   if (!state) return;
   const active = state.active;
-  $('pill').textContent = active ? 'Awake' : 'Idle';
-  $('pill').className = 'pill' + (active ? ' on' : '');
+  renderPill();
   $('headline').textContent = active ? 'Staying awake — lid can be closed' : 'Not running';
   $('subline').textContent = active
     ? `${state.host || 'computer'} · since ${hhmm(state.started)}`
@@ -663,8 +794,11 @@ $('tokenForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const value = $('tokenInput').value.trim();
   const parsed = value.includes('#') ? credsFromFragment(value) : /^[0-9a-f]+$/.test(value) ? { mode: 'direct', token: value } : null;
-  if (!parsed) return showBanner('That doesn’t look like a LidWake link or token.');
+  if (!parsed) return showBanner('That doesn’t look like a LidWake link or token. Copy the whole link that lidwake remote prints.');
   saveCreds(parsed);
+  state = null;
+  listKey = '';
+  $('tokenInput').value = '';
   hideBanner();
   renderAccount();
   refresh();
@@ -687,23 +821,44 @@ $('loginSeg').addEventListener('click', (e) => {
 });
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (loggingIn) return;
+  const pw = $('password').value;
+  if (loginMode === 'signup' && pw !== $('password2').value) {
+    showBanner('The two passwords don’t match.');
+    return $('password2').focus();
+  }
+  if (!window.crypto || !crypto.subtle) return showBanner('This browser can’t sign in on this page (it needs HTTPS).');
   const btn = $('loginBtn');
+  loggingIn = true;
   btn.disabled = true;
   btn.textContent = loginMode === 'signup' ? 'Creating account…' : 'Signing in…';
+  hideBanner();
   try {
-    await signIn(loginMode, $('email').value.trim(), $('password').value);
-    $('password').value = '';
+    await signIn(loginMode, $('email').value.trim(), pw);
+    $('password').value = $('password2').value = '';
     acctOpen = false;
-    hideBanner();
     renderAccount();
-    if (creds) refresh(); else showAuth();
+    if (creds) {
+      refresh();
+      if (creds.mode === 'relay') showBanner(`Signed in. ${(state && state.host) || 'This computer'} is saved to your account.`, 'info');
+    } else showAuth();
   } catch (err) {
-    showBanner(err.message);
+    showBanner(err.message === 'Failed to fetch' ? 'Couldn’t reach the server. Check your connection and try again.' : err.message);
   } finally {
+    loggingIn = false;
     btn.disabled = false;
     renderAccount();
   }
 });
+$('pwShow').addEventListener('click', () => {
+  const show = $('password').type === 'password';
+  for (const id of ['password', 'password2']) $(id).type = show ? 'text' : 'password';
+  $('pwShow').textContent = show ? 'Hide' : 'Show';
+  $('pwShow').setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+});
+$('bannerX').addEventListener('click', hideBanner);
+$('retryBtn').addEventListener('click', () => { showWaiting(); refresh(); });
+$('otherBtn').addEventListener('click', () => { acctOpen = true; renderAccount(); window.scrollTo(0, 0); });
 $('signOutBtn').addEventListener('click', () => {
   acctApi('POST', '/auth/logout').catch(() => {});
   forgetAccount(true);
@@ -721,11 +876,29 @@ $('deleteForm').addEventListener('submit', async (e) => {
   } catch (err) { showBanner(err.message); }
 });
 
-async function boot() {
+async function checkAccounts() {
   try { accountsOn = !!(await (await fetch('/healthz')).json()).accounts; } catch {}
+  return accountsOn;
+}
+async function boot() {
+  renderPill();
+  if (creds) showWaiting();
+  await checkAccounts();
   renderAccount();
   if (accountsOn && account) {
     try { await loadMacs(); } catch (e) { showBanner(e.message); }
+  }
+  // Right after a relay restart (Render's free tier sleeps), its database can take a few
+  // seconds to connect. Keep checking for a minute so the sign-in button still appears.
+  if (!accountsOn && location.protocol === 'https:') {
+    let tries = 0;
+    const again = setInterval(async () => {
+      if (++tries > 12 || await checkAccounts()) {
+        clearInterval(again);
+        renderAccount();
+        if (accountsOn && account) loadMacs().catch(() => {});
+      }
+    }, 5000);
   }
   refresh();
   setInterval(refresh, 4000);
