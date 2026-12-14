@@ -77,6 +77,8 @@ With the lid closed, the built-in screen is physically off no matter what. Openi
 
 In the menu bar app, turn on **Fake lock screen when the lid opens**. While a session runs, opening the lid or waking the screen shows a full-screen cover that looks like the macOS lock screen: blurred wallpaper, clock, your name and picture. Your **Mac login password** dismisses it. You can also show it any time with **Show fake lock screen now**.
 
+While it's up, ⌘Q and other Command shortcuts are blocked, so the cover can't just be quit. If you need out without typing the password, hold **Control-Option-Shift-Command-L** for 2 seconds.
+
 The Mac is **not** actually locked underneath, so apps, Claude Code, computer use, downloads and remote control keep running as an unlocked session.
 
 - The password is checked locally through OpenDirectory. It is never stored or sent anywhere.

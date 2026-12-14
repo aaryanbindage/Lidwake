@@ -155,7 +155,7 @@ struct PanelView: View {
             }
             Divider()
             Toggle("Fake lock screen when the lid opens", isOn: $fakeLock)
-                .help("While a session runs, opening the lid or waking the screen shows a lock screen. Your Mac stays unlocked underneath; your login password dismisses it.")
+                .help("While a session runs, opening the lid or waking the screen shows a lock screen. Your Mac stays unlocked underneath; your login password dismisses it (or hold ⌃⌥⇧⌘L for 2 seconds). ⌘Q is blocked while it's up.")
             if fakeLock {
                 Button("Show fake lock screen now") { FakeLock.shared.show() }
             }

@@ -22,6 +22,14 @@ final class FakeLock {
     private var lidWasClosed = false
     private var timer: Timer?
     private var started = false
+    private var keyMonitor: Any?
+    private var escapeTimer: Timer?
+
+    /// Owner's way out without the password: hold Control-Option-Shift-Command-L for 2 seconds.
+    /// Cmd-Q and every other Command shortcut are swallowed while covered.
+    static let escapeKeyCode: UInt16 = 37   // L
+    static let escapeModifiers: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+    static let escapeHold: TimeInterval = 2
 
     private var armed: Bool { sessionActive && UserDefaults.standard.bool(forKey: Self.enabledKey) }
     var isShowing: Bool { !windows.isEmpty }
@@ -92,13 +100,60 @@ final class FakeLock {
         // Block Cmd-Tab, Force Quit, the Dock, the menu bar and log-out shortcuts while covered.
         NSApp.presentationOptions = [.hideDock, .hideMenuBar, .disableAppleMenu, .disableProcessSwitching,
                                      .disableForceQuit, .disableSessionTermination, .disableHideApplication]
+        if keyMonitor == nil {
+            // Local monitors run on the main thread; NSEvent just isn't marked Sendable.
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+                nonisolated(unsafe) let event = event
+                nonisolated(unsafe) var out: NSEvent?
+                MainActor.assumeIsolated { out = FakeLock.shared.filter(event) }
+                return out
+            }
+        }
         windows.first?.makeKeyAndOrderFront(nil)
     }
 
     func hide() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        cancelEscape()
         removeWindows()
         NSApp.presentationOptions = []
         NSApp.hide(nil)   // hand focus back to whatever app was in front
+    }
+
+    /// Runs before menu key equivalents, so Cmd-Q, Cmd-W, Cmd-H, Cmd-, etc. never reach the app.
+    private func filter(_ event: NSEvent) -> NSEvent? {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .intersection([.control, .option, .shift, .command])
+        switch event.type {
+        case .keyDown:
+            if event.keyCode == Self.escapeKeyCode && mods == Self.escapeModifiers {
+                if escapeTimer == nil {
+                    escapeTimer = Timer.scheduledTimer(withTimeInterval: Self.escapeHold, repeats: false) { _ in
+                        Task { @MainActor in FakeLock.shared.hide() }
+                    }
+                }
+                return nil
+            }
+            guard mods.contains(.command) else { return event }
+            // Editing shortcuts still work in the password field; everything else is eaten.
+            let editing: Set<String> = ["a", "c", "v", "x", "z"]
+            if mods == .command, let c = event.charactersIgnoringModifiers?.lowercased(), editing.contains(c) {
+                return event
+            }
+            return nil
+        case .keyUp:
+            if event.keyCode == Self.escapeKeyCode { cancelEscape() }
+            return event
+        default:   // .flagsChanged: letting go of any modifier cancels the hold
+            if mods != Self.escapeModifiers { cancelEscape() }
+            return event
+        }
+    }
+
+    private func cancelEscape() {
+        escapeTimer?.invalidate()
+        escapeTimer = nil
     }
 
     private func removeWindows() {
